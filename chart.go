@@ -1,0 +1,239 @@
+package main
+
+import (
+	"fmt"
+	"html/template"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The chart is the market's implied CDF: for each strike, the price of "settles
+// at or above this strike" is the market's probability of that outcome. Plotted
+// against strike it reads as a falling curve, one per expiration.
+//
+// This is generated as SVG in Go rather than handed to D3. D3's value here
+// would be its scales and shape generators, which is what scale() and the path
+// building below are -- about sixty lines, against the cost of embedding a
+// JavaScript runtime to render on the server.
+
+const (
+	chartW, chartH = 740.0, 300.0
+	padL, padR     = 44.0, 16.0
+	padT, padB     = 34.0, 34.0 // padT leaves room for the legend above 100c
+)
+
+// seriesColors are assigned per expiration, in the order expirations appear.
+var seriesColors = []string{"#22c55e", "#38bdf8", "#f59e0b", "#a78bfa"}
+
+type point struct {
+	strike float64
+	price  float64 // cents, 0-100
+	ticker string
+}
+
+type chartSeries struct {
+	label  string
+	color  string
+	points []point
+}
+
+// strikeOf pulls the numeric strike out of a Kalshi ticker.
+//
+// "KXBTCD-26AUG1117-T63499.99" -> 63499.99. The trailing segment carries a
+// type prefix (T for threshold, B for between), so the leading letters are
+// stripped before parsing. Anything that does not parse is left off the chart
+// rather than plotted at zero.
+func strikeOf(ticker string) (float64, bool) {
+	idx := strings.LastIndex(ticker, "-")
+	if idx < 0 || idx == len(ticker)-1 {
+		return 0, false
+	}
+	seg := strings.TrimLeft(ticker[idx+1:], "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	v, err := strconv.ParseFloat(seg, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func buildSeries(states []State) []chartSeries {
+	byExpiry := map[string][]point{}
+	for _, st := range states {
+		if !st.Live {
+			continue
+		}
+		strike, ok := strikeOf(st.Market.Ticker)
+		if !ok {
+			continue
+		}
+		price, ok := impliedPrice(st.Ticker)
+		if !ok {
+			continue
+		}
+		label := closeTime(st.Market.CloseTime)
+		byExpiry[label] = append(byExpiry[label], point{strike, price, st.Market.Ticker})
+	}
+
+	labels := make([]string, 0, len(byExpiry))
+	for l := range byExpiry {
+		labels = append(labels, l)
+	}
+	sort.Strings(labels)
+
+	series := make([]chartSeries, 0, len(labels))
+	for i, l := range labels {
+		pts := byExpiry[l]
+		sort.Slice(pts, func(a, b int) bool { return pts[a].strike < pts[b].strike })
+		series = append(series, chartSeries{
+			label:  l,
+			color:  seriesColors[i%len(seriesColors)],
+			points: pts,
+		})
+	}
+	return series
+}
+
+// impliedPrice is the market's probability estimate for one strike, in cents.
+//
+// It is the bid/ask midpoint, not the last trade. Deep in-the-money strikes are
+// quoted at 99/100 but often have no recent trade, so last_price is 0 for them
+// -- charting that draws a wall of certain-to-settle contracts at zero
+// probability, which is exactly backwards.
+//
+// A market quoting neither side and never having traded carries no information,
+// so it is left off the chart rather than plotted at zero.
+func impliedPrice(t Ticker) (float64, bool) {
+	bid, ask := parseFloat(t.YesBid)*100, parseFloat(t.YesAsk)*100
+	switch {
+	case bid > 0 && ask > 0:
+		return (bid + ask) / 2, true
+	case ask > 0: // no bid: nobody will buy, so the ask alone bounds it
+		return ask / 2, true
+	case bid > 0: // no ask: bounded above by 100
+		return (bid + 100) / 2, true
+	}
+
+	if last := parseFloat(t.Price) * 100; last > 0 {
+		return last, true
+	}
+	return 0, false
+}
+
+// scale maps a value from a data range onto a pixel range.
+func scale(v, dmin, dmax, rmin, rmax float64) float64 {
+	if dmax == dmin {
+		return (rmin + rmax) / 2
+	}
+	return rmin + (v-dmin)/(dmax-dmin)*(rmax-rmin)
+}
+
+// seriesChart picks a shape that matches the series, and says what it drew.
+//
+// A Kalshi series is either a numeric ladder (many strikes on one quantity,
+// where the prices form a cumulative distribution) or a set of named
+// alternatives (candidates, teams). Drawing a CDF curve through named outcomes
+// would interpolate between categories that have no order, so the two get
+// different charts rather than one compromise.
+func seriesChart(states []State) (template.HTML, string) {
+	strikes := 0
+	for _, st := range states {
+		if _, ok := strikeOf(st.Market.Ticker); ok {
+			strikes++
+		}
+	}
+	if strikes >= 5 {
+		return chartSVG(states), "Implied probability by strike"
+	}
+	return outcomeChart(states), "Implied probability by outcome"
+}
+
+func chartSVG(states []State) template.HTML {
+	series := buildSeries(states)
+
+	minStrike, maxStrike := 0.0, 0.0
+	n := 0
+	for _, s := range series {
+		for _, p := range s.points {
+			if n == 0 || p.strike < minStrike {
+				minStrike = p.strike
+			}
+			if n == 0 || p.strike > maxStrike {
+				maxStrike = p.strike
+			}
+			n++
+		}
+	}
+	if n < 2 {
+		return template.HTML(`<svg id="chart" viewBox="0 0 740 300" width="100%"></svg>`)
+	}
+
+	x := func(v float64) float64 { return scale(v, minStrike, maxStrike, padL, chartW-padR) }
+	y := func(v float64) float64 { return scale(v, 0, 100, chartH-padB, padT) }
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg id="chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %g %g" width="100%%" role="img" aria-label="Implied probability by strike">`, chartW, chartH)
+
+	// Horizontal gridlines every 25 cents.
+	for _, c := range []float64{0, 25, 50, 75, 100} {
+		fmt.Fprintf(&b, `<line x1="%g" y1="%.1f" x2="%g" y2="%.1f" stroke="#8883" stroke-width="1"/>`,
+			padL, y(c), chartW-padR, y(c))
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="end" font-size="10" fill="#888">%g¢</text>`,
+			padL-6, y(c)+3, c)
+	}
+
+	// Strike labels at both ends and the middle.
+	for _, s := range []float64{minStrike, (minStrike + maxStrike) / 2, maxStrike} {
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-size="10" fill="#888">%s</text>`,
+			x(s), chartH-padB+16, humanStrike(s))
+	}
+
+	for i, s := range series {
+		// A stable id per series lets morph preserve the element across
+		// frames, which is what makes the CSS transition on the points run
+		// instead of restarting every repaint.
+		// Only connect the dots when there are enough of them to describe a
+		// curve. The watchlist takes the busiest markets across a series, so
+		// coverage of any one expiration can be as thin as a single strike --
+		// and a line through two distant points claims a shape the market
+		// never quoted.
+		if len(s.points) >= 3 {
+			coords := make([]string, 0, len(s.points))
+			for _, p := range s.points {
+				coords = append(coords, fmt.Sprintf("%.1f,%.1f", x(p.strike), y(p.price)))
+			}
+			fmt.Fprintf(&b, `<polyline id="line-%d" points="%s" fill="none" stroke="%s" stroke-width="2" stroke-linejoin="round"/>`,
+				i, strings.Join(coords, " "), s.color)
+		}
+
+		for j, p := range s.points {
+			fmt.Fprintf(&b, `<circle id="pt-%d-%d" class="pt" cx="%.1f" cy="%.1f" r="3.5" fill="%s"><title>%s: %.0f¢</title></circle>`,
+				i, j, x(p.strike), y(p.price), s.color, p.ticker, p.price)
+		}
+
+		// Legend.
+		lx := padL + 8 + float64(i)*150
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/>`, lx, 12.0, s.color)
+		label := "closes " + s.label
+		if len(s.points) < 3 {
+			label += fmt.Sprintf(" (%d)", len(s.points))
+		}
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" font-size="11" fill="#888">%s</text>`, lx+9, 16.0, label)
+	}
+
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
+func humanStrike(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 0, 64)
+	// Thousands separators, inserted from the right.
+	var out []byte
+	for i, c := range []byte(s) {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, c)
+	}
+	return "$" + string(out)
+}

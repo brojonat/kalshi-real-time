@@ -1,0 +1,17 @@
+resources:
+- server.yaml
+- ingress.yaml
+
+# The secret is generated from .env.prod, which is gitignored and holds the
+# Kalshi key ID and PEM. Nothing credential-shaped is committed or baked into
+# an image.
+secretGenerator:
+- name: kalshi-real-time-envs
+  envs:
+  - ../../.env.prod
+
+generatorOptions:
+  # A stable name so the Deployment's secretRef does not need re-templating on
+  # every apply. Rolling the secret therefore needs an explicit restart, which
+  # `make k8s-restart` does.
+  disableNameSuffixHash: true

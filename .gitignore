@@ -1,0 +1,10 @@
+# Secrets. .env.example is the documented template and is safe to commit;
+# everything else matching .env* holds real credentials.
+.env*
+!.env.example
+*.pem
+
+# Build and run artifacts.
+bin/
+tmp/
+logs/

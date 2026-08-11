@@ -1,0 +1,60 @@
+# TODO
+
+- [x] Smoke test Kalshi REST + WS connectivity (`smoke_test.py`)
+- [x] Embedded NATS JetStream KV store
+- [x] Kalshi WS ingest with reconnect/backoff
+- [x] Series index page + live stream
+- [x] Market detail page + live stream
+- [x] Verify end-to-end against live production data
+
+- [x] Implied-probability chart (server-generated SVG)
+- [x] Shared render cache with frame dedup
+- [x] Real bandwidth measurement (~50:1; index 439 B/s, market page 27 B/s)
+- [x] Central event bus; clients subscribe to pages only, never to quotes
+- [x] Page cache for every route, rendered only while viewed
+- [x] Drop NATS — it was moving JSON between two goroutines in one process
+- [x] Render benchmarks + first regression tests
+- [x] Fix unbounded page-cache growth from arbitrary URLs
+- [x] Render on data change rather than on viewer presence (8.6% -> 0.7% CPU)
+
+- [x] Deploy to kalshi.brojonat.com (k8s, traefik, cert-manager)
+
+## Next
+
+- [ ] More tests. The renderer, bus, and page-broadcast paths have none;
+      `Bus.Publish` under a slow subscriber and `Page.Set` concurrency are the
+      valuable ones. Run the race detector while you are there.
+
+- [ ] Rotate the Kalshi API key
+- [ ] Put this repo under git. Image tags fall back to a timestamp without it,
+      which works but is not traceable to a commit
+- [ ] Serve over HTTP/2. SSE streams never complete, so on HTTP/1.1 each one
+      permanently occupies one of the browser's 6 connections per origin
+- [ ] Dynamic subscribe/unsubscribe so any ticker works, not just the boot
+      watchlist: refcount watchers per market, send Kalshi subscribe on 0→1 and
+      unsubscribe on 1→0
+- [x] Order book depth (`orderbook_delta`), reconciled against the ticker
+- [x] Odds-over-time plot, accumulated in process
+- [x] Multi-series tracking with a `/series/{ticker}` layer
+- [x] Shape-aware series charts (ladder CDF vs outcome bars)
+- [x] pprof behind `PPROF_ADDR`
+- [ ] Reseed a drifted book from the REST orderbook on detection, rather than
+      waiting up to 15 minutes for the connection to cycle
+- [ ] Ingest is now the CPU floor (~14% for 511 markets, mostly TLS + JSON).
+      Worth profiling the decode path before growing the watchlist much further
+- [ ] Recent trades feed (`trade` channel) — needs a rolling window in the
+      State struct rather than a single value
+- [ ] Sparkline of recent price history
+- [ ] Scope the watchlist to one event rather than a series, so every
+      expiration on the chart has full strike coverage
+- [ ] Multi-replica: reintroduce a broker behind the Bus seam so several
+      servers can share one ingest
+- [ ] `/metrics` endpoint (Prometheus), per the production-defaults checklist
+- [ ] Graceful handling of markets that close while the page is open
+      (`market_lifecycle_v2` channel)
+
+## Known limitations
+
+- Only markets in `KALSHI_SERIES` are live; other tickers 404
+- State is in memory and disappears on restart, by design
+- Single replica only — the KV bucket is in-process

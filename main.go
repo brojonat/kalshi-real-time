@@ -1,0 +1,288 @@
+// kalshi-real-time is a live market dashboard for Kalshi.
+//
+// The shape follows the Tao of Datastar: each page is a resource, the browser
+// holds one long-lived SSE connection subscribing to that resource, and the
+// server pushes rendered HTML down it. Nothing renders in response to a
+// request except the first paint.
+//
+// Data flows one way, through three stages that never reach backwards:
+//
+//	Kalshi WS  ->  Bus  ->  Renderer  ->  Pages  ->  HTTP clients
+//
+// One goroutine holds the Kalshi WebSocket and publishes quotes to the bus. A
+// background renderer is the bus's only consumer: it keeps market state and
+// turns it into rendered HTML pages on a fixed cadence. Clients subscribe to
+// *pages* -- never to quotes, never to the bus, never to market state. A
+// connection's whole job is to write the current version of one page and wait
+// for the next.
+//
+// That is what makes fan-out free. Rendering happens once per page per tick no
+// matter how many browsers are attached, and a browser reconnecting mid-session
+// gets the current page immediately because it is already sitting in the cache.
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	_ "net/http/pprof"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type App struct {
+	logger   *slog.Logger
+	pages    *Pages
+	renderer *Renderer
+}
+
+// defaultSeries is a spread of the exchange's busiest markets, picked by
+// ranking dollar volume off the ticker firehose. The mix is deliberate: some
+// are numeric ladders (crypto) and some are named outcomes (elections,
+// sports), which exercise the two chart shapes.
+const defaultSeries = "KXBTCD,KXETHD,KXPRESNOMD,KXATPMATCH,KXMLBGAME,KXSB,KXMAYORLA"
+
+type config struct {
+	addr          string
+	keyID         string
+	keyPath       string
+	series        []string
+	maxMarkets    int
+	logLevel      string
+	frameInterval time.Duration
+}
+
+func loadConfig() config {
+	return config{
+		addr:       env("SERVER_ADDR", ":8080"),
+		keyID:      env("KALSHI_KEY_ID", ""),
+		keyPath:    env("KALSHI_PRIVATE_KEY_PATH", "./kalshi.pem"),
+		series:     splitList(env("KALSHI_SERIES", defaultSeries)),
+		maxMarkets: envInt("KALSHI_MAX_MARKETS", 150),
+		logLevel:   env("LOG_LEVEL", "info"),
+		// How often the shared renderer publishes a frame. Ticks where
+		// nothing changed cost nothing, so this is a ceiling, not a rate.
+		frameInterval: time.Duration(envInt("FRAME_INTERVAL_MS", 100)) * time.Millisecond,
+	}
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg := loadConfig()
+	logger := newLogger(cfg.logLevel)
+
+	if cfg.keyID == "" {
+		return errors.New("KALSHI_KEY_ID is not set")
+	}
+
+	// Cancelling this context tears down request contexts too (see BaseContext
+	// below), which is what lets the long-lived stream handlers return on
+	// shutdown instead of hanging until their clients give up.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pemBytes, err := loadPrivateKey(cfg)
+	if err != nil {
+		return err
+	}
+
+	client, err := NewClient(cfg.keyID, pemBytes, logger)
+	if err != nil {
+		return err
+	}
+
+	bus := NewBus()
+	pages := NewPages()
+	renderer := NewRenderer(logger, bus, pages, cfg.series)
+	app := &App{logger: logger, pages: pages, renderer: renderer}
+
+	// Load each series independently. One bad or retired series ticker should
+	// cost its own section, not the whole dashboard.
+	var tickers []string
+	for _, series := range cfg.series {
+		markets, err := client.Markets(ctx, series, cfg.maxMarkets)
+		if err != nil {
+			logger.Warn("skipping series", "series", series, "error", err)
+			continue
+		}
+		if len(markets) == 0 {
+			logger.Warn("skipping series with no open markets", "series", series)
+			continue
+		}
+		// The series name comes from its own object, not from a market's
+		// question; failing that, the ticker is at least not misleading.
+		info, err := client.Series(ctx, series)
+		if err != nil {
+			logger.Warn("no series metadata, using ticker", "series", series, "error", err)
+			info = SeriesInfo{Ticker: series, Title: series}
+		}
+		renderer.Seed(info, markets)
+		for _, m := range markets {
+			tickers = append(tickers, m.Ticker)
+		}
+		logger.Info("series loaded", "series", series, "markets", len(markets))
+	}
+	if len(tickers) == 0 {
+		return errors.New("no series produced any open markets")
+	}
+	renderer.tick() // draw every page once so the first request is complete
+
+	go renderer.Run(ctx, cfg.frameInterval)
+
+	// The ingest goroutine owns the Kalshi connection for the life of the
+	// process and reconnects on its own; it only returns when ctx is done. Its
+	// entire output is bus.Publish.
+	ingestDone := make(chan struct{})
+	go func() {
+		defer close(ingestDone)
+		if err := client.Stream(ctx, tickers, bus.Publish); err != nil {
+			logger.Error("kalshi ingest stopped", "error", err)
+		}
+	}()
+
+	logger.Info("watchlist loaded", "series", len(cfg.series), "markets", len(tickers), "pages", pages.Len())
+
+	server := &http.Server{
+		Addr:        cfg.addr,
+		Handler:     routes(app),
+		BaseContext: func(net.Listener) context.Context { return ctx },
+		ErrorLog:    slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		// No WriteTimeout: it would sever SSE streams mid-flight.
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	// pprof on its own port, off unless asked for. Guessing at where CPU goes
+	// in this program has been wrong twice; this is how to stop guessing.
+	if addr := env("PPROF_ADDR", ""); addr != "" {
+		go func() {
+			logger.Info("pprof listening", "addr", addr)
+			if err := http.ListenAndServe(addr, nil); err != nil {
+				logger.Warn("pprof server stopped", "error", err)
+			}
+		}()
+	}
+	// A nonzero drop count means order books may be corrupt, so it is worth
+	// saying out loud rather than burying in a metrics endpoint.
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		var last int64
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n := bus.Dropped(); n > last {
+					logger.Warn("bus dropped events; order books may be stale",
+						"dropped_total", n, "since_last", n-last)
+					last = n
+				}
+			}
+		}
+	}()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info("server started", "addr", cfg.addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- fmt.Errorf("http server: %w", err)
+			return
+		}
+		serverErr <- nil
+	}()
+
+	select {
+	case err := <-serverErr:
+		return err
+	case <-ctx.Done():
+	}
+
+	logger.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutting down: %w", err)
+	}
+	<-ingestDone
+	return nil
+}
+
+// loadPrivateKey prefers the key held directly in the environment, falling back
+// to a file on disk.
+//
+// The environment form is what a Kubernetes secret supplies; the file form is
+// what a laptop has. Neither ever belongs in the image.
+func loadPrivateKey(cfg config) ([]byte, error) {
+	if key := os.Getenv("KALSHI_PRIVATE_KEY"); key != "" {
+		// A PEM is multi-line and env files are not, so accept base64 as well
+		// and tell them apart by looking for the PEM header.
+		if strings.Contains(key, "-----BEGIN") {
+			return []byte(key), nil
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(key))
+		if err != nil {
+			return nil, fmt.Errorf("KALSHI_PRIVATE_KEY is neither PEM nor base64: %w", err)
+		}
+		return decoded, nil
+	}
+
+	raw, err := os.ReadFile(cfg.keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("no KALSHI_PRIVATE_KEY set and reading %s failed: %w", cfg.keyPath, err)
+	}
+	return raw, nil
+}
+
+func newLogger(level string) *slog.Logger {
+	var lvl slog.Level
+	switch strings.ToUpper(level) {
+	case "DEBUG":
+		lvl = slog.LevelDebug
+	case "WARN":
+		lvl = slog.LevelWarn
+	case "ERROR":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+}
+
+// splitList parses a comma-separated env var, tolerating spaces and blanks.
+func splitList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v, err := strconv.Atoi(os.Getenv(key)); err == nil && v > 0 {
+		return v
+	}
+	return fallback
+}

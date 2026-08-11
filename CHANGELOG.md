@@ -1,0 +1,118 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/), and this project adheres to
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Kalshi API smoke test (`smoke_test.py`) covering REST reads, RSA-PSS request
+  signing, and an authenticated WebSocket subscribe.
+- Embedded NATS server with JetStream, run in-process via `DontListen` so there
+  is no port to allocate or collide. One memory-backed KV bucket holds the
+  latest state per market.
+- Kalshi WebSocket ingest: subscribes to the `ticker` channel for a watchlist
+  of markets and folds each quote into the KV bucket, reconnecting with
+  exponential backoff.
+- Series index page at `/` and market detail page at `/markets/{ticker}`, each
+  server-rendered and each opening one long-lived SSE stream that pushes
+  re-rendered HTML on every change.
+- Repaint coalescing bounded at 100ms per stream, safe because every render
+  draws current state in full.
+- Brotli compression on SSE streams via `datastar.WithCompression()`.
+- `Makefile`, `.air.toml` for hot reload, and `.env.example`.
+
+- Implied-probability chart on the index: server-generated SVG plotting price
+  against strike, one series per expiration. No client-side charting library.
+- Shared render cache. One goroutine renders the index at `FRAME_INTERVAL_MS`
+  (default 100) into a cache that every connection writes, making render cost
+  independent of client count. Byte-identical frames are skipped entirely.
+- Single process-wide KV watcher feeding an in-memory snapshot, replacing one
+  watcher per connection.
+- Per-connection bandwidth accounting, measured below Datastar's compressor so
+  the numbers are real bytes on the wire. Logged on disconnect.
+
+- Order book tracking via the `orderbook_delta` channel, with the NO stack
+  reflected through `100 - p` to form the YES ask side.
+- "Where the money is" plot: resting liquidity at every price level, bids
+  against asks, on a square-root scale.
+- "Odds over time" plot, accumulated in process from the quote feed, with an
+  auto-zooming y-axis.
+- Multi-series tracking. `KALSHI_SERIES` takes a comma-separated list, and a
+  `/series/{ticker}` layer sits between the index and individual markets.
+- Shape-aware series charts: numeric ladders draw a CDF, named outcomes draw
+  sorted bars.
+- Series names and categories from the `/series/{ticker}` endpoint.
+- pprof behind `PPROF_ADDR`.
+- Bus drop counter, logged when nonzero, because a dropped order book delta
+  silently corrupts a book.
+
+### Changed
+
+- Replace the embedded NATS broker and per-connection KV watchers with a plain
+  event bus and a page cache. Clients now subscribe only to rendered pages,
+  never to market data. Removes two direct and twelve transitive dependencies.
+- Cache every page, not just the index. Pages are re-rendered when their market
+  data changes rather than when someone is watching them, which removed the
+  viewer refcount along with the staleness and unbounded-growth bugs it caused.
+  Steady state is 0.7% of one core for 150 markets and 151 pages.
+- Raise the default watchlist to 150 markets. The index charts all of them and
+  tabulates the busiest 25.
+
+### Fixed
+
+- Never derive the quoted spread from the order book. Books maintained from
+  deltas drift — 2 in 20 crossed over 7857 deltas measured against REST, with no
+  queue in the path — which surfaced as "69¢ bid / 54¢ ask — -15¢ wide". The
+  ticker channel is authoritative for the touch, and book levels resting through
+  it are pruned as stale.
+- Recycle the WebSocket every 15 minutes so fresh snapshots replace drifted
+  books wholesale.
+- Drain events on a separate goroutine from rendering. A render pass takes tens
+  of milliseconds and events queued behind it.
+- Stop caching pages for URLs that do not exist. `Pages.Get` created an entry on
+  every lookup, so any request for `/markets/<anything>` allocated a cache entry
+  that lived forever — unbounded growth, triggerable by anyone. The page set is
+  now fixed at startup from the watchlist and `Get` never creates. Covered by
+  `TestUnknownMarketDoesNotGrowTheCache`.
+- Serve a fresh first paint. Pages abandoned by their last viewer kept serving
+  whatever HTML they had when the last reader left, so a visitor to a
+  long-untouched market briefly saw stale prices before the stream corrected
+  them.
+- Chart the bid/ask midpoint rather than the last traded price. Deep
+  in-the-money strikes rarely trade, so last price is 0 for them and they were
+  drawn as near-certain outcomes at zero probability.
+
+- Do not draw a line through fewer than three points on the chart. The
+  watchlist spans expirations unevenly, and interpolating between two distant
+  strikes claims a shape the market never quoted.
+- Show each market's close time on the index. A Kalshi series spans several
+  expirations, so two rows could share a strike label and render as apparent
+  duplicates.
+
+### Added (tests)
+
+- Render benchmarks: a market page at ~18us, the index over 150 markets at
+  ~770us. These are what priced the rendering strategy.
+- Regression tests for implied price, strike parsing, and unbounded cache
+  growth.
+
+### Deployment
+
+- Dockerfile (multi-stage, distroless-ish Debian slim runtime), kustomize
+  overlay in `k8s/prod`, and Makefile targets: `deploy`, `k8s-preview`,
+  `k8s-status`, `k8s-logs`, `k8s-restart`, `k8s-delete`.
+- Traefik ingress for kalshi.brojonat.com with a cert-manager certificate.
+- Accept the private key from `KALSHI_PRIVATE_KEY` (PEM or base64) so it can
+  come from a Kubernetes secret instead of a file baked into an image.
+
+### Removed
+
+- The "state lives on the server" footer.
+
+### Security
+
+- `.gitignore` covers `*.pem` and `.env*`; the API private key is stored mode
+  600 outside version control and is not present in the container image.

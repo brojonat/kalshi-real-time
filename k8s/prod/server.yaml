@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kalshi-real-time
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 8080
+  selector:
+    app: kalshi-real-time
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: kalshi-real-time
+  name: kalshi-real-time
+spec:
+  # One replica, deliberately. All state is in memory and every replica would
+  # open its own Kalshi WebSocket for the same markets. Scaling out means
+  # putting the bus on a broker first -- see README.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kalshi-real-time
+  template:
+    metadata:
+      labels:
+        app: kalshi-real-time
+    spec:
+      containers:
+      - image: "{{DOCKER_REPO}}/kalshi-real-time:{{IMG_TAG}}"
+        imagePullPolicy: Always
+        name: kalshi-real-time
+        ports:
+        - containerPort: 8080
+        envFrom:
+        - secretRef:
+            name: kalshi-real-time-envs
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            # Ingest is the floor: ~14% of a core for 500 markets, almost all of
+            # it TLS reads and JSON decoding. Half a core leaves headroom for
+            # rendering and GC without letting a runaway starve the node.
+            cpu: 500m
+            memory: 256Mi
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 3
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 30
+      restartPolicy: Always
+      imagePullSecrets:
+      - name: regcred
