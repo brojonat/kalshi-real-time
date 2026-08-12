@@ -1,0 +1,244 @@
+# Benchmarks
+
+Every number here was measured, not estimated. Each section says how to
+reproduce it. Where a figure drove a design decision, the decision is named —
+several of them reversed what seemed obvious beforehand.
+
+**Reference machine:** Intel Core i5-8257U @ 1.40 GHz (8 threads), Go 1.25.1,
+darwin/amd64. This is a slow laptop CPU; a server will do better. Production
+figures are from a k3s node (`firekeeper`, amd64).
+
+---
+
+## 1. Render cost
+
+```bash
+make test                                   # correctness
+go test -bench=. -benchtime=3s -count=3 -run=XXX ./...
+```
+
+| Benchmark | ns/op | B/op | allocs/op | What it renders |
+| --- | ---: | ---: | ---: | --- |
+| `RenderMarket` | **54,800** | 22,600 | 203 | One market page: history plot + order book plot |
+| `RenderSeries150` | **849,000** | 385,000 | 3,248 | One series page: CDF chart over 150 markets + 25-row table |
+| `RenderIndex` | **78,100** | 63,300 | 94 | Index, single series |
+| `IndexLiveShape` | **391,000** | 270,800 | 476 | Index at the live shape: 7 series, 511 markets |
+
+Median of three runs. The series page dominates because `chartSVG` formats a
+point and a circle element per market.
+
+**A market page cost 18 µs before the two plots were added and 54 µs after.**
+That 3× is what made rendering every page on every tick untenable at 511
+markets — see §4.
+
+---
+
+## 2. Bandwidth and compression
+
+Measured **on the wire, below Datastar's compressor** (`countingWriter` in
+`web.go` wraps the `ResponseWriter` before the SSE upgrade), so these are real
+socket bytes rather than pre-compression payload sizes.
+
+### Controlled A/B — same page, same 60s window
+
+Two connections opened together against `https://kalshi.brojonat.com/series/KXBTCD/stream`,
+so both saw the identical 39 frames:
+
+| Encoding | Total | Per frame | Per second |
+| --- | ---: | ---: | ---: |
+| Brotli | 18,750 B | **480 B** | **313 B/s** |
+| Identity | 1,225,029 B | 31,411 B | 20,438 B/s |
+
+**65:1.** A full 31 KB page redraw costs under half a kilobyte.
+
+```bash
+S=/series/KXBTCD
+curl -s -N --compressed "https://kalshi.brojonat.com$S/stream" --max-time 60 -o /dev/null -w '%{size_download}\n' &
+curl -s -N -H 'Accept-Encoding: identity' "https://kalshi.brojonat.com$S/stream" --max-time 60 -o /dev/null -w '%{size_download}\n' &
+wait
+kubectl logs deployment/kalshi-real-time --since=2m | grep 'stream closed'
+```
+
+### Why the ratio is that high
+
+The compressor keeps **one context per connection**, so frame N is compressed
+against everything already sent on that socket. Frames differ only in the digits
+that moved. That is diffing, without a differ.
+
+Compressing frames independently — no shared context — was measured at **5:1**
+(391 B/frame on a synthetic 1,972 B frame). The shared context is doing an order
+of magnitude more work than the compression algorithm alone.
+
+Two consequences:
+
+- **Ratio improves with connection age.** Short connections measured 408–518
+  B/frame against 151 B/frame for a long-lived one on the same page. The
+  compressor's history *is* the dictionary, so reconnect churn costs real bytes.
+- **Idle pages cost nothing.** Byte-identical renders are dropped before they
+  reach a connection, so a quiet market sends zero frames rather than a
+  compressed no-op.
+
+### Synthetic bound
+
+A 12-bar SVG, 1,972 B raw, 300 frames at 10 fps:
+
+| Scenario | Steady state | Ratio |
+| --- | ---: | ---: |
+| Every bar moves every frame | 114 B/frame | 17:1 |
+| ~1 bar per frame moves (realistic) | 31 B/frame | 63:1 |
+| No shared context | 391 B/frame | 5:1 |
+
+The realistic case matches what production shows.
+
+---
+
+## 3. Kalshi feed rates
+
+Measured by subscribing directly and counting, outside this program.
+
+| Subscription | Rate | Notes |
+| --- | ---: | --- |
+| `ticker`, unfiltered | **531 msg/s** | 3,947 markets, 10,649 messages in 20.1 s |
+| `ticker`, per market | ~1 msg/s | Busiest single market: 19 messages in 20 s |
+| `orderbook_delta`, 60 markets | **6 msg/s** | 2.3 KiB/s |
+
+**The whole channel is three orders of magnitude busier than any one market.**
+Passing `market_tickers` in the subscribe command moves the filter server-side —
+one field, not a client-side filter layer. This is why the watchlist is explicit
+rather than "subscribe to everything and ignore most of it".
+
+The order book turned out to be **cheap**, which is what made the depth plot
+affordable. Deltas carry one price level, not a book.
+
+---
+
+## 4. CPU, and three wrong guesses
+
+The interesting numbers. Each row is a measured state, not a projection.
+
+| Configuration | CPU (1 core) | What changed |
+| --- | ---: | --- |
+| 150 markets, index only, render-everything | 8.6% | Baseline |
+| 150 markets, render on data change | **0.7%** | Dedupe + dirty tracking |
+| 511 markets, 7 series, 2 plots/page, render every dirty page | 25.3% | Scale + plots |
+| 511 markets, render only *watched* pages | 13.9% | Guessed: render cost |
+| 511 markets, current | **9.5%** | Split ingest from render loop |
+
+```bash
+PID=$(pgrep -f 'bin/kalshi-real-time')
+cpu_ms() { ps -o time= -p $1 | awk -F: '{printf "%d", ($1*60+$2)*1000}'; }
+A=$(cpu_ms $PID); sleep 20; B=$(cpu_ms $PID)
+python3 -c "print(f'{($B-$A)/20000*100:.1f}% of one core')"
+```
+
+`ps %cpu` on macOS is a lifetime average and will read low on a long-running
+process — take the delta as above.
+
+### The profile that ended the guessing
+
+```bash
+PPROF_ADDR=localhost:6060 ./bin/kalshi-real-time
+go tool pprof -top -nodecount=16 "http://localhost:6060/debug/pprof/profile?seconds=20"
+```
+
+At the 13.9% state, 20 s of samples:
+
+```
+  33.03%  syscall.syscall              <- TLS reads from the WebSocket
+  23.85%  runtime.pthread_cond_signal
+  19.72%  runtime.kevent
+  10.55%  runtime.pthread_cond_wait
+   2.75%  main.(*Renderer).inSeries    <- rendering
+   0.92%  main.render
+```
+
+**Rendering was ~3% of samples.** The cost was ingesting 511 markets: TLS reads,
+JSON decoding, and the scheduler wakeups they cause. The render optimisation was
+still worth doing, but the theory behind it was mostly wrong — the benchmarks in
+§1 priced a *function* correctly while saying nothing about where the program
+spends its life.
+
+Ingest is now the floor. Growing the watchlist much past 500 markets means
+profiling the decode path first.
+
+### Production
+
+```bash
+kubectl top pod -l app=kalshi-real-time
+```
+
+**39m CPU, 30Mi RSS** after 23 hours, one replica, 509 markets, 517 pages.
+Limits are 500m / 256Mi. Local readings run higher because the reference laptop
+is slower than the node.
+
+---
+
+## 5. Order book drift
+
+The measurement that changed how books are handled.
+
+Replaying **7,857 deltas** across 20 markets straight off the socket — no queue,
+no bus, nothing that could drop a message — and comparing each derived book
+against the REST orderbook:
+
+```
+  ours 87/70   REST 87/88   CROSSED
+  ours 64/63   REST 64/65   CROSSED
+
+  2/20 books crossed
+```
+
+**Delta-maintained books drift and the drift never heals**, because removals go
+missing and the errors accumulate. Two books in twenty had a bid resting above
+their own offer, which no market can do.
+
+The first suspect was the event bus dropping messages — plausible, and the code
+even carried a comment warning about exactly that. Instrumenting it showed
+**zero drops**, in this test and over 24 hours in production. The bus was
+innocent.
+
+What the code does now:
+
+- The **quoted spread comes from the `ticker` channel**, never from the book.
+- Book levels resting through the exchange's own touch are pruned (`Book.Trim`),
+  since a bid above the best offer would already have traded.
+- The WebSocket is **recycled every 15 minutes**, replacing every book wholesale
+  with a fresh snapshot.
+
+Production over 24 hours: **90 planned cycles** (~15 min apart, as configured),
+**1 unplanned reconnect**, **0 bus drops**.
+
+---
+
+## 6. Connectivity
+
+```bash
+make smoke
+```
+
+| Check | Prod | Demo |
+| --- | ---: | ---: |
+| `/exchange/status` | 243 ms | 143 ms |
+| `/markets` | 115 ms | 36 ms |
+| `/markets/{t}/orderbook` | 79 ms | 35 ms |
+| Signed `/portfolio/balance` | 78 ms | 401 |
+| WebSocket subscribe | 326 ms | 401 |
+
+Demo returns 401 for a production key — the two environments do not share
+credentials. REST market reads work unauthenticated; the WebSocket does not.
+
+---
+
+## Reproducing everything
+
+```bash
+make test                    # correctness
+go test -bench=. -benchtime=3s -count=3 -run=XXX ./...   # §1
+make smoke                   # §6
+make run                     # then §2 and §4 against localhost:8080
+PPROF_ADDR=localhost:6060 make run                       # §4 profile
+```
+
+Sections 3 and 5 were measured with throwaway scripts against the live API
+rather than committed tooling; the method is described inline above and is a few
+dozen lines of `websockets` + `httpx` each.

@@ -164,6 +164,11 @@ subscribe. Run it first when something looks broken.
 
 ## Files
 
+Measured figures — render costs, compression ratios, CPU, order book drift —
+live in [`BENCHMARKS.md`](BENCHMARKS.md), with the command to reproduce each.
+
+## Files
+
 `main.go` wiring and config · `kalshi.go` signing, REST, WS client ·
 `bus.go` event fan-out · `pages.go` page cache and renderer ·
 `book.go` order book · `chart.go` series charts ·

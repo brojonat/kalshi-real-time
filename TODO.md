@@ -18,6 +18,7 @@
 - [x] Render on data change rather than on viewer presence (8.6% -> 0.7% CPU)
 
 - [x] Deploy to kalshi.brojonat.com (k8s, traefik, cert-manager)
+- [x] Consolidate measurements into BENCHMARKS.md
 
 ## Next
 

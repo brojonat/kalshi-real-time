@@ -99,6 +99,12 @@ All notable changes to this project are documented here. The format follows
 - Regression tests for implied price, strike parsing, and unbounded cache
   growth.
 
+### Documentation
+
+- `BENCHMARKS.md`: every measured figure in one place — render costs,
+  compression ratios, feed rates, the CPU history across four architectures,
+  order book drift, and the pprof breakdown — each with a reproduction command.
+
 ### Deployment
 
 - Dockerfile (multi-stage, distroless-ish Debian slim runtime), kustomize
