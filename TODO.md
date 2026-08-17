@@ -35,9 +35,6 @@
       `Bus.Publish` under a slow subscriber and `Page.Set` concurrency are the
       valuable ones. Run the race detector while you are there.
 
-- [ ] Rotate the Kalshi API key
-- [ ] Put this repo under git. Image tags fall back to a timestamp without it,
-      which works but is not traceable to a commit
 - [ ] Serve over HTTP/2. SSE streams never complete, so on HTTP/1.1 each one
       permanently occupies one of the browser's 6 connections per origin
 - [ ] Dynamic subscribe/unsubscribe so any ticker works, not just the boot
