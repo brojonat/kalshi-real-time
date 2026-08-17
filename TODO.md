@@ -22,6 +22,15 @@
 
 ## Next
 
+- [ ] Refresh the watchlist on a cadence. It is selected once at boot and never
+      updated, so daily contracts (KXBTCD, KXETHD, ...) expire and the app
+      freezes on a stale set — observed 2026-08-17: a 5-day-old pod was still
+      serving AUG11-AUG14 markets. Periodically re-query the busiest markets per
+      series, add pages for new expirations and retire settled ones, without
+      reopening the arbitrary-URL cache-growth hole that `Pages.Add` closed. A
+      liveness probe that fails when the newest tracked expiration is in the past
+      would also surface this instead of hiding it behind green "live" dots.
+
 - [ ] More tests. The renderer, bus, and page-broadcast paths have none;
       `Bus.Publish` under a slow subscriber and `Page.Set` concurrency are the
       valuable ones. Run the race detector while you are there.
