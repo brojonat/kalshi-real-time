@@ -76,6 +76,17 @@ All notable changes to this project are documented here. The format follows
   points is weakly identified and the fit is rejected anyway.
 - Log every convergence gate on intake, so a rejected fit says which one failed.
 
+- Analytics recording. A second bus consumer spools observed quote changes and
+  coverage heartbeats as NDJSON; a sink sidecar loads them into DuckLake,
+  partitioned by `(day, series)`. Records what only a collector can have —
+  quote sizes, inter-change timing, and the gap between the exchange's clock
+  and ours — rather than the OHLC candles Kalshi serves to everyone.
+- Bounded spool. The server enforces `ANALYTICS_SPOOL_MAX_MB` itself and drops
+  observations loudly rather than filling the shared volume, because exceeding
+  an `emptyDir` limit evicts the pod and would take the dashboard with it.
+- Exactly-once loading via a batch ledger written in the same DuckLake
+  transaction as the data.
+
 ### Changed
 
 - Replace the embedded NATS broker and per-connection KV watchers with a plain

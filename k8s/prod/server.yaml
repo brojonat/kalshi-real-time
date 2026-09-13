@@ -36,7 +36,12 @@ spec:
       # job is worthless after it has been fitted, and nothing here should
       # survive a restart.
       - name: workdir
-        emptyDir: {}
+        # sizeLimit is the backstop, not the control. The server enforces its
+        # own ANALYTICS_SPOOL_MAX_MB well below this, because exceeding an
+        # emptyDir's limit evicts the pod -- which would take the dashboard down
+        # to protect the analytics, exactly backwards.
+        emptyDir:
+          sizeLimit: 2Gi
       containers:
       - image: "{{DOCKER_REPO}}/kalshi-real-time:{{IMG_TAG}}"
         imagePullPolicy: Always
@@ -49,6 +54,8 @@ spec:
         env:
         - name: WORKDIR
           value: /workdir
+        - name: ANALYTICS_WORKDIR
+          value: /workdir/analytics
         volumeMounts:
         - name: workdir
           mountPath: /workdir
@@ -103,6 +110,28 @@ spec:
             # Sampling is the spike: two chains for a few seconds, every couple
             # of minutes. Idle the rest of the time.
             cpu: "2"
+            memory: 1Gi
+      # The analytics sink. Same pod, same shared volume, no network of its own.
+      # It holds no Kalshi credentials and never talks to the exchange.
+      - image: "{{DOCKER_REPO}}/kalshi-analytics-sink:{{IMG_TAG}}"
+        imagePullPolicy: Always
+        name: analytics-sink
+        args: ["--watch"]
+        envFrom:
+        - secretRef:
+            name: kalshi-real-time-envs
+        env:
+        - name: ANALYTICS_WORKDIR
+          value: /workdir/analytics
+        volumeMounts:
+        - name: workdir
+          mountPath: /workdir
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: "1"
             memory: 1Gi
       restartPolicy: Always
       imagePullSecrets:

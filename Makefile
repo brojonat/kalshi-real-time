@@ -59,6 +59,7 @@ IMG_TAG ?= $(RESOLVED_TAG)
 IMG := $(DOCKER_REPO)/kalshi-real-time:$(IMG_TAG)
 
 WORKER_IMG := $(DOCKER_REPO)/kalshi-bayes-worker:$(IMG_TAG)
+SINK_IMG   := $(DOCKER_REPO)/kalshi-analytics-sink:$(IMG_TAG)
 
 .PHONY: docker-build
 docker-build: ## Build the server container image
@@ -68,10 +69,28 @@ docker-build: ## Build the server container image
 worker-build: ## Build the Bayesian worker image
 	docker build -t $(WORKER_IMG) worker/
 
+.PHONY: sink-build
+sink-build: ## Build the analytics sink image
+	docker build -t $(SINK_IMG) sink/
+
 .PHONY: docker-push
-docker-push: docker-build worker-build ## Build and push both images
+docker-push: docker-build worker-build sink-build ## Build and push all images
 	docker push $(IMG)
 	docker push $(WORKER_IMG)
+	docker push $(SINK_IMG)
+
+.PHONY: sink-run
+sink-run: sink-build ## Run the analytics sink against a local lake in ./lakedev
+	@mkdir -p workdir/analytics/in lakedev
+	docker run --rm -v "$(PWD)/workdir/analytics:/workdir/analytics" -v "$(PWD)/lakedev:/lake" \
+		$(SINK_IMG) --watch --interval 10
+
+.PHONY: lake-query
+lake-query: ## Open a DuckDB shell on the local lake
+	docker run --rm -it -v "$(PWD)/lakedev:/lake" --entrypoint python $(SINK_IMG) -c \
+		"import duckdb;d=duckdb.connect();d.execute('INSTALL ducklake;LOAD ducklake');\
+		 d.execute(\"ATTACH 'ducklake:/lake/analytics.ducklake' AS lake (DATA_PATH '/lake/data/')\");\
+		 import code;code.interact(local={'d':d})"
 
 .PHONY: worker-run
 worker-run: worker-build ## Run the worker against a local server (SERVER_URL, WORKER_TOKEN)

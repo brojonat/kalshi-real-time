@@ -9,3 +9,8 @@ bin/
 tmp/
 logs/
 workdir/
+lakedev/
+workdir/
+
+# A bare `go build` drops the binary here, named after the module.
+/kalshi-real-time

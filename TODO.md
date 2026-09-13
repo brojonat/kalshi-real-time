@@ -24,7 +24,13 @@
 
 ## Next
 
-- [ ] **Analytics sink** — design in `ANALYTICS.md`, nothing built. Stores what
+- [x] Analytics sink: `quotes` + `coverage` end to end, bounded spool, DuckLake
+- [ ] `settlements` + `markets` harvest — the labels, and the only REST
+      dependency. Without `expiration_value` the archive stays unlabelled
+- [ ] `trades` channel: subscribe, measure volume, then add the table
+- [ ] `books` snapshots — needs a cadence decision first (60s is a guess)
+- [ ] `posteriors` into the lake so the model can be scored against outcomes
+- [ ] **Analytics sink (remaining)** — design in `ANALYTICS.md`. Stores what
       we observe (quote sizes, book depth, executions, our own latency), none of
       which REST serves or can backfill. Partition `(day, series)` — measured
       13x worse by ticker. Five open questions there want answers before code;

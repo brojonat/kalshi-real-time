@@ -1,7 +1,8 @@
 # Analytics sink — design
 
-Status: **proposal**. Nothing is built. The measurements are real; the schema is
-not settled.
+Status: **partly built**. `quotes` and `coverage` are implemented end to end —
+server spool, sink sidecar, DuckLake tables, verified against the live feed.
+`trades`, `books`, `settlements`, `markets` and `posteriors` are still design.
 
 ## The premise
 
@@ -86,13 +87,13 @@ CREATE TABLE books (
     best_bid       DECIMAL(6,4),  best_ask  DECIMAL(6,4)
 );
 
--- What we were watching, and when. Without this, "no quotes" is ambiguous.
+-- What we were watching, and when. Heartbeats, not sessions.
 CREATE TABLE coverage (
-    started_at     TIMESTAMP NOT NULL,
-    ended_at       TIMESTAMP,
-    reason         VARCHAR,              -- resync | error | shutdown
+    observed_at    TIMESTAMP NOT NULL,
+    day            DATE NOT NULL,
+    connected      BOOLEAN,
     tickers        BIGINT,               -- how many were subscribed
-    series         VARCHAR[]
+    dropped_rows   BIGINT                -- spool drops, cumulative
 );
 
 -- Labels, from REST.
@@ -127,12 +128,20 @@ CREATE TABLE posteriors (
 );
 ```
 
-### Why `coverage` earns its place
+### Why `coverage` earns its place, and why heartbeats
 
 The ingest reconnects every 15 minutes by design and on every error. During a
 reconnect we see nothing. A model trained on this archive cannot tell a quiet
 market from a disconnected collector unless we write down which it was, and
 that distinction is the difference between a dataset and a pile of rows.
+
+It records heartbeats rather than session start/end pairs. A row written when a
+session *ends* is lost exactly when it matters most — a crash never gets to
+write it, so the archive would look fully covered right up to the outage. A
+heartbeat that simply stops is itself the record of the gap, and it needs
+nothing to go right at the worst possible moment. The first implementation
+wrote sessions; the coverage table came back empty, which is how this was
+found.
 
 ### Why two timestamps
 
@@ -202,10 +211,16 @@ CREATE TABLE _batches (
 
 Note the difference from the Bayesian worker, which *drops* a result it cannot
 deliver because a quote ladder goes stale in seconds. Observations are the
-opposite: they are irreplaceable, so the sink retries indefinitely and the
-server applies backpressure rather than discarding. **If the sink is down, the
-server should stop writing new batches before it fills the volume, and say so
-loudly.**
+opposite: nothing can reproduce them, so the sink retries a failed batch
+forever and the server's bounded spool is what limits the damage.
+
+**The spool is capped by the server, not by the volume.** `emptyDir` enforces
+its limit by evicting the pod — which would take the dashboard down to protect
+the analytics, exactly backwards. So the server tracks spool bytes, refuses to
+write past `ANALYTICS_SPOOL_MAX_MB`, counts what it dropped, and logs it at
+ERROR. The volume's own `sizeLimit` sits well above as a backstop. Verified: with
+a 2 MB cap and a pre-filled spool the server dropped 354 rows and the directory
+did not grow.
 
 ## Configuration
 

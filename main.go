@@ -65,6 +65,11 @@ type config struct {
 	workdir        string
 	workerToken    string
 	posteriorEvery time.Duration
+
+	// The analytics spool. Empty workdir disables recording entirely.
+	analyticsDir      string
+	analyticsMaxBytes int64
+	analyticsFlush    time.Duration
 }
 
 func loadConfig() config {
@@ -84,6 +89,14 @@ func loadConfig() config {
 		// Deliberately slow. A fit costs ~3.4s of sampling and describes a
 		// distribution that moves on the scale of minutes, not quotes.
 		posteriorEvery: time.Duration(envInt("POSTERIOR_INTERVAL_S", 120)) * time.Second,
+
+		analyticsDir: env("ANALYTICS_WORKDIR", ""),
+		// Well under whatever the shared volume allows. At ~500MB of NDJSON a
+		// day this buffers roughly twelve hours of outage; past that we drop
+		// observations rather than risk filling the volume and getting the pod
+		// evicted, which would take the dashboard down too.
+		analyticsMaxBytes: int64(envInt("ANALYTICS_SPOOL_MAX_MB", 256)) << 20,
+		analyticsFlush:    time.Duration(envInt("ANALYTICS_FLUSH_S", 30)) * time.Second,
 	}
 }
 
@@ -164,6 +177,26 @@ func run() error {
 		jobs := NewJobWriter(renderer, cfg.workdir, cfg.posteriorEvery)
 		go jobs.Run(ctx)
 		logger.Info("bayesian sidecar enabled", "workdir", cfg.workdir, "every", cfg.posteriorEvery)
+	}
+
+	// Analytics recording. A second bus consumer, off the render path.
+	if cfg.analyticsDir == "" {
+		logger.Info("analytics recording disabled (ANALYTICS_WORKDIR unset)")
+	} else {
+		spool := NewSpool(cfg.analyticsDir, cfg.analyticsMaxBytes, logger)
+		recorder := NewRecorder(spool, logger, func(ticker string) (string, bool) {
+			st, ok := renderer.state(ticker)
+			return st.Series, ok
+		})
+		go spool.Run(ctx, cfg.analyticsFlush)
+		go recorder.Run(ctx, bus)
+		go recorder.RunCoverage(ctx, time.Minute, client.State)
+		go reportSpool(ctx, spool, logger)
+
+		logger.Info("analytics recording enabled",
+			"workdir", cfg.analyticsDir,
+			"spool_max_mb", cfg.analyticsMaxBytes>>20,
+			"flush", cfg.analyticsFlush)
 	}
 
 	// The ingest goroutine owns the Kalshi connection for the life of the
@@ -268,6 +301,40 @@ func loadPrivateKey(cfg config) ([]byte, error) {
 		return nil, fmt.Errorf("no KALSHI_PRIVATE_KEY set and reading %s failed: %w", cfg.keyPath, err)
 	}
 	return raw, nil
+}
+
+// reportSpool says how full the staging area is, and shouts once it starts
+// losing data. A silent spool that is quietly dropping rows is the failure this
+// whole design is trying to make impossible.
+func reportSpool(ctx context.Context, spool *Spool, logger *slog.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+
+	var lastDropped int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			used, max := spool.Usage()
+			flushed, rows, dropped := spool.Stats()
+
+			level := slog.LevelDebug
+			if pct := float64(used) / float64(max); pct > 0.5 {
+				level = slog.LevelWarn
+			}
+			logger.Log(ctx, level, "analytics spool",
+				"used_mb", used>>20, "max_mb", max>>20,
+				"pct", int(100*float64(used)/float64(max)),
+				"batches", flushed, "rows", rows, "dropped", dropped)
+
+			if dropped > lastDropped {
+				logger.Error("analytics dropped observations since last report",
+					"dropped", dropped-lastDropped, "total", dropped)
+				lastDropped = dropped
+			}
+		}
+	}
 }
 
 func newLogger(level string) *slog.Logger {

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -92,6 +93,18 @@ type Client struct {
 	key    *rsa.PrivateKey
 	http   *http.Client
 	logger *slog.Logger
+
+	// connected and subscribed report live ingest state, so the archive can
+	// record when we were actually watching. This client recycles the socket
+	// every 15 minutes by design, and during a reconnect nothing is observed.
+	connected  atomic.Bool
+	subscribed atomic.Int64
+}
+
+// State reports whether the WebSocket is currently up and how many markets it
+// is subscribed to.
+func (c *Client) State() (bool, int) {
+	return c.connected.Load(), int(c.subscribed.Load())
 }
 
 // NewClient builds a client from the key ID and a PEM-encoded private key.
@@ -319,6 +332,13 @@ func (c *Client) streamOnce(ctx context.Context, tickers []string, emit func(Eve
 	}
 
 	c.logger.Info("kalshi stream open", "markets", len(tickers))
+
+	c.connected.Store(true)
+	c.subscribed.Store(int64(len(tickers)))
+	defer func() {
+		c.connected.Store(false)
+		c.subscribed.Store(0)
+	}()
 
 	for {
 		var msg struct {

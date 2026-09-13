@@ -351,6 +351,24 @@ schedule regardless: it took the bad layout from 4,800 files / 9.3 MB to 200
 files / 1.2 MB in 1.7s, and a full scan from 184.7ms to 13.9ms. Frequent small
 writes need compaction whatever the partition key.
 
+## Record coverage as heartbeats, not as sessions
+
+**What happened.** The coverage table -- the record of when the collector was
+actually watching -- came back empty after a successful run.
+
+**Why it was surprising.** The code was correct: it wrote one row per
+connection, at the end of the connection. Sessions last fifteen minutes, so a
+short run simply never finished one. The deeper problem only becomes obvious
+from there: a row written when a session *ends* is lost exactly when it matters
+most. A crash, an OOM kill, a node reboot -- none of them get to write it, so
+the archive would claim full coverage right up to the outage it failed to
+record.
+
+**How to avoid it.** Heartbeat instead. A row every minute saying "connected,
+watching N markets" needs nothing to go right at the bad moment, and a
+heartbeat that stops is itself the record of the gap. Any "write the summary at
+the end" pattern has this shape; ask what happens if the end never comes.
+
 ## Wrapping http.ResponseWriter breaks SSE
 
 **What happened.** Not hit here, because this app's only middleware is a
