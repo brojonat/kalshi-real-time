@@ -369,6 +369,45 @@ watching N markets" needs nothing to go right at the bad moment, and a
 heartbeat that stops is itself the record of the gap. Any "write the summary at
 the end" pattern has this shape; ask what happens if the end never comes.
 
+## Never log a connection string
+
+**What happened.** The sink logged its DuckLake catalog at startup to say what
+it had attached to. The catalog is a libpq string, so the first successful
+connection printed a live Postgres password into the container logs and into
+the terminal of whoever was watching.
+
+**Why it was surprising.** The log line was written to be *helpful* -- knowing
+which catalog a sink attached to is genuinely useful when something is
+misconfigured. The secret is not an obvious field like `password=`; it is an
+ordinary-looking config value that happens to contain one.
+
+**How to avoid it.** Redact before logging, not after noticing:
+`re.sub(r"(password=)\S+", r"\1***", dsn)` plus the URL form
+`://user:pw@host`. `sink/load.py:redact()` does both. Then rotate, because a
+secret in a log is a secret in every copy of that log. Treat any value that
+could embed a credential -- DSNs, URLs, `Authorization` headers -- as
+unloggable by default.
+
+## PlanetScale Postgres roles cannot create schemas by default
+
+**What happened.** DuckLake failed to initialise against a fresh PlanetScale
+Postgres database: `permission denied for schema public` while creating
+`ducklake_metadata`.
+
+**Why it was surprising.** The connection worked, auth worked, TLS worked --
+everything that usually fails had succeeded. Postgres 15 stopped granting
+CREATE on `public` to non-owners, and PlanetScale's default branch role is not
+the owner: `has_database_privilege(..., 'CREATE')` and
+`has_schema_privilege(..., 'public', 'CREATE')` both come back false.
+
+**How to avoid it.** DuckLake creates and alters its own metadata tables
+continuously, so it needs DDL rights, not just DML -- `pg_write_all_data` is
+not enough. Mint a role with
+`pscale role create <db> <branch> <name> --inherited-roles postgres`. Note the
+password is only shown at creation; recovering it later means
+`pscale role reset ... --force`, and role IDs are longer than they look when
+printed truncated.
+
 ## Wrapping http.ResponseWriter breaks SSE
 
 **What happened.** Not hit here, because this app's only middleware is a

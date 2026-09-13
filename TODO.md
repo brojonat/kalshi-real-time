@@ -24,6 +24,10 @@
 
 ## Next
 
+- [ ] Rotate the R2 access key at some point. It never passed through a
+      terminal, unlike the Postgres password (logged once, rotated immediately)
+      and the Kalshi private key (pasted into a chat, still unrotated)
+
 - [x] Dynamic watchlist refresh + a live indicator that can go false
 - [ ] ~~The deployed site is a zombie~~ — fixed in code, needs deploying. Confirmed 2026-09-13: the pod is 27
       days old, serving the watchlist it picked at boot. Every "Updated"

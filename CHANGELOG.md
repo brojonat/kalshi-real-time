@@ -177,5 +177,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- Redact credentials from the sink's startup log. It printed its DuckLake
+  catalog verbatim, which for a Postgres catalog is a libpq string containing a
+  live password. The exposed role password was rotated.
+
 - `.gitignore` covers `*.pem` and `.env*`; the API private key is stored mode
   600 outside version control and is not present in the container image.

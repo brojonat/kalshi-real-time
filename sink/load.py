@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import sys
 import time
@@ -74,6 +75,19 @@ PARTITIONS = {"quotes": "day, series", "coverage": "day",
 MERGE_KEY = {"settlements": "ticker", "markets": "ticker"}
 
 
+def redact(dsn: str) -> str:
+    """Strip credentials from a connection string before it is logged.
+
+    Logging the catalog verbatim put a live Postgres password into container
+    logs -- and the terminal of whoever was watching -- which is how a secret
+    ends up somewhere it can never be taken back from.
+    """
+    out = re.sub(r"(password=)\S+", r"\1***", dsn)
+    out = re.sub(r"(user=)\S+", r"\1***", out)
+    # URL form too, in case the catalog is given as postgres://user:pw@host.
+    return re.sub(r"://[^:/@]+:[^@]+@", "://***:***@", out)
+
+
 def log(msg: str, **kw) -> None:
     rec = {"time": datetime.now(timezone.utc).isoformat(), "level": "INFO", "msg": msg}
     rec.update(kw)
@@ -86,15 +100,24 @@ def connect() -> duckdb.DuckDBPyConnection:
 
     if DATA_PATH.startswith("s3://"):
         db.execute("INSTALL httpfs; LOAD httpfs;")
-        secret = []
         if os.environ.get("LAKE_S3_ACCESS_KEY"):
-            secret = [
+            parts = [
+                "TYPE S3",
                 f"KEY_ID '{os.environ['LAKE_S3_ACCESS_KEY']}'",
                 f"SECRET '{os.environ['LAKE_S3_SECRET_KEY']}'",
+                # R2 needs both of these and fails unhelpfully without them.
+                # It serves no virtual-host-style bucket URLs, so path style is
+                # required; and it ignores the region while the S3 client still
+                # insists on one, for which 'auto' is R2's documented answer.
+                "REGION 'auto'",
+                "URL_STYLE 'path'",
             ]
             if os.environ.get("LAKE_S3_ENDPOINT"):
-                secret.append(f"ENDPOINT '{os.environ['LAKE_S3_ENDPOINT']}'")
-            db.execute(f"CREATE OR REPLACE SECRET lake_s3 (TYPE S3, {', '.join(secret)})")
+                parts.append(f"ENDPOINT '{os.environ['LAKE_S3_ENDPOINT']}'")
+            db.execute(f"CREATE OR REPLACE SECRET lake_s3 ({', '.join(parts)})")
+
+    if CATALOG.startswith("ducklake:postgres:"):
+        db.execute("INSTALL postgres; LOAD postgres;")
 
     db.execute(f"ATTACH '{CATALOG}' AS lake (DATA_PATH '{DATA_PATH}')")
     db.execute("CALL lake.set_option('parquet_compression', 'zstd')")
@@ -225,7 +248,7 @@ def main() -> int:
     args = ap.parse_args()
 
     db = connect()
-    log("sink started", workdir=str(WORKDIR), catalog=CATALOG, data_path=DATA_PATH)
+    log("sink started", workdir=str(WORKDIR), catalog=redact(CATALOG), data_path=DATA_PATH)
 
     if args.once:
         drain(db)
