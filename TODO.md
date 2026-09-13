@@ -24,6 +24,18 @@
 
 ## Next
 
+- [ ] **The deployed site is a zombie.** Confirmed 2026-09-13: the pod is 27
+      days old, serving the watchlist it picked at boot. Every "Updated"
+      timestamp is frozen at 21:00:01 — the moment those contracts settled,
+      weeks ago — and a 15s stream push delivered 1 frame, the initial paint.
+      It looks healthy at a glance, which is the dangerous part: 479 markets,
+      all "live", $541.5M traded. Two bugs behind it:
+      (a) the watchlist is chosen once at boot and never refreshed;
+      (b) `State.Live` is sticky — it is set on the first quote and never
+      cleared, so a market that stopped updating weeks ago still shows a green
+      dot. (b) is why (a) was invisible. Fix both; (b) is also the monitoring
+      that would have caught it
+
 - [x] Analytics sink: `quotes` + `coverage` end to end, bounded spool, DuckLake
 - [x] `settlements` + `markets` harvest — the labels, and the only REST
       dependency
