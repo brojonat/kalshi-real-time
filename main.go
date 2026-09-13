@@ -70,6 +70,10 @@ type config struct {
 	analyticsDir      string
 	analyticsMaxBytes int64
 	analyticsFlush    time.Duration
+
+	// How often to poll REST for settled markets. The listing holds roughly two
+	// days, so this only has to be frequent enough not to miss that window.
+	harvestEvery time.Duration
 }
 
 func loadConfig() config {
@@ -97,6 +101,7 @@ func loadConfig() config {
 		// evicted, which would take the dashboard down too.
 		analyticsMaxBytes: int64(envInt("ANALYTICS_SPOOL_MAX_MB", 256)) << 20,
 		analyticsFlush:    time.Duration(envInt("ANALYTICS_FLUSH_S", 30)) * time.Second,
+		harvestEvery:      time.Duration(envInt("HARVEST_INTERVAL_S", 3600)) * time.Second,
 	}
 }
 
@@ -139,6 +144,7 @@ func run() error {
 	// Load each series independently. One bad or retired series ticker should
 	// cost its own section, not the whole dashboard.
 	var tickers []string
+	watchlists := map[string][]Market{}
 	for _, series := range cfg.series {
 		markets, err := client.Markets(ctx, series, cfg.maxMarkets)
 		if err != nil {
@@ -157,6 +163,7 @@ func run() error {
 			info = SeriesInfo{Ticker: series, Title: series}
 		}
 		renderer.Seed(info, markets)
+		watchlists[series] = markets
 		for _, m := range markets {
 			tickers = append(tickers, m.Ticker)
 		}
@@ -188,9 +195,15 @@ func run() error {
 			st, ok := renderer.state(ticker)
 			return st.Series, ok
 		})
+		harvester := NewHarvester(client, spool, logger, cfg.series)
+		for series, markets := range watchlists {
+			harvester.RecordWatchlist(series, markets)
+		}
+
 		go spool.Run(ctx, cfg.analyticsFlush)
 		go recorder.Run(ctx, bus)
 		go recorder.RunCoverage(ctx, time.Minute, client.State)
+		go harvester.Run(ctx, cfg.harvestEvery)
 		go reportSpool(ctx, spool, logger)
 
 		logger.Info("analytics recording enabled",

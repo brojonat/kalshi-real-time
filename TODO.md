@@ -25,8 +25,8 @@
 ## Next
 
 - [x] Analytics sink: `quotes` + `coverage` end to end, bounded spool, DuckLake
-- [ ] `settlements` + `markets` harvest — the labels, and the only REST
-      dependency. Without `expiration_value` the archive stays unlabelled
+- [x] `settlements` + `markets` harvest — the labels, and the only REST
+      dependency
 - [ ] `trades` channel: subscribe, measure volume, then add the table
 - [ ] `books` snapshots — needs a cadence decision first (60s is a guess)
 - [ ] `posteriors` into the lake so the model can be scored against outcomes

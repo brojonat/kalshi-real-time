@@ -78,13 +78,27 @@ type Ticker struct {
 
 func (t Ticker) Market() string { return t.MarketTicker }
 
-// Market is the subset of the REST market object this dashboard renders.
+// Market is the subset of the REST market object this project uses. The
+// dashboard needs the first few fields; the rest exist for the archive, where
+// the settlement fields are the labels everything else is trained against.
 type Market struct {
 	Ticker      string `json:"ticker"`
 	Title       string `json:"title"`
 	YesSubTitle string `json:"yes_sub_title"`
 	Volume24h   string `json:"volume_24h_fp"`
 	CloseTime   string `json:"close_time"`
+
+	EventTicker    string `json:"event_ticker"`
+	StrikeType     string `json:"strike_type"`
+	OpenTime       string `json:"open_time"`
+	ExpirationTime string `json:"expiration_time"`
+	Status         string `json:"status"`
+
+	// Result is "yes" or "no" once settled. ExpirationValue is the realised
+	// value of the underlying and is shared by every market in an event, so one
+	// number labels a whole strike ladder.
+	Result          string `json:"result"`
+	ExpirationValue string `json:"expiration_value"`
 }
 
 // Client talks to both the REST and WebSocket sides of the Kalshi API.
@@ -255,6 +269,52 @@ func (c *Client) Series(ctx context.Context, series string) (SeriesInfo, error) 
 	}
 	body.Series.Ticker = series
 	return body.Series, nil
+}
+
+// MarketsPage fetches one page of markets, for callers that need to paginate.
+//
+// Markets returns the busiest open ones for display; this exists for the
+// archive, which wants every settled market rather than a ranked slice.
+func (c *Client) MarketsPage(ctx context.Context, series, status, cursor string) ([]Market, string, error) {
+	path := "/markets"
+	headers, err := c.sign(http.MethodGet, "/trade-api/v2"+path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, restBase+path, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("building markets request: %w", err)
+	}
+	req.Header = headers
+
+	q := req.URL.Query()
+	q.Set("limit", "1000")
+	q.Set("status", status)
+	q.Set("series_ticker", series)
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	req.URL.RawQuery = q.Encode()
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("listing %s markets: %w", status, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("listing %s markets: HTTP %d", status, resp.StatusCode)
+	}
+
+	var body struct {
+		Markets []Market `json:"markets"`
+		Cursor  string   `json:"cursor"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, "", fmt.Errorf("decoding markets: %w", err)
+	}
+	return body.Markets, body.Cursor, nil
 }
 
 // Stream holds one WebSocket open and calls emit for every quote and order

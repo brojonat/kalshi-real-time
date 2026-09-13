@@ -1,8 +1,8 @@
 # Analytics sink — design
 
-Status: **partly built**. `quotes` and `coverage` are implemented end to end —
-server spool, sink sidecar, DuckLake tables, verified against the live feed.
-`trades`, `books`, `settlements`, `markets` and `posteriors` are still design.
+Status: **partly built**. `quotes`, `coverage`, `settlements` and `markets` are
+implemented end to end — server spool, sink sidecar, DuckLake tables, verified
+against the live feed. `trades`, `books` and `posteriors` are still design.
 
 ## The premise
 
@@ -269,12 +269,30 @@ and the only table large enough to need a retention conversation.
 5. **Backpressure policy.** What should the server do when the sink is down for
    an hour — block, spill to disk with a cap, or drop with a loud counter?
 
+## Loading: append vs upsert
+
+Facts are appended; dimensions are upserted with `MERGE INTO` on `ticker`.
+
+The harvester re-sees a settled market for as long as it stays in Kalshi's
+listing — about two days — so appending would pile up duplicates that every
+downstream query then has to defend against. An in-memory seen-set suppresses
+unchanged repeats, but it is memory only: a restart re-emits, which the MERGE
+absorbs. Two mechanisms for the same guarantee, because the cheap one is not
+durable and the durable one is not free.
+
+`MERGE` has no defined behaviour when the same key appears twice on the
+right-hand side, and one batch can easily carry a market twice, so the source is
+deduplicated with `QUALIFY row_number() ... ORDER BY captured_at DESC` first.
+
 ## Build order
 
-1. **`coverage` + `quotes`.** The irreplaceable stream, plus the record of when
-   we were watching. Nothing else is worth capturing without these.
-2. **`settlements` + `markets`.** Small REST harvest; turns the stream into
-   labelled data.
+1. ~~`coverage` + `quotes`~~ — done.
+2. ~~`settlements` + `markets`~~ — done. The archive is now labelled.
 3. **`books`, then `trades`.** Both need a cadence/volume decision first.
 4. **`posteriors`.** Trivially small, already produced, makes the model
    scoreable.
+
+Note the lag before this pays off: labels only exist for markets that have
+settled, so a quote recorded today becomes trainable when its market closes.
+For the hourly crypto ladders that is within the hour; for a Super Bowl market
+it is months. That is the shape of the asset.

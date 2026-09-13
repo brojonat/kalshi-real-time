@@ -86,6 +86,13 @@ All notable changes to this project are documented here. The format follows
   an `emptyDir` limit evicts the pod and would take the dashboard with it.
 - Exactly-once loading via a batch ledger written in the same DuckLake
   transaction as the data.
+- Settlements harvest. Polls REST for settled markets and spools `settlements`
+  (the labels, including `expiration_value`) and `markets` (the dimension). This
+  is the archive's only REST dependency and the reason anything in it is
+  trainable: `expiration_value` never appears on the WebSocket.
+- Dimension tables upsert with `MERGE INTO` rather than appending, since a
+  settled market stays in Kalshi's listing for about two days and would
+  otherwise be recorded repeatedly.
 
 ### Changed
 

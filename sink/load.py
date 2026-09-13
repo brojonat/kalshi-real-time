@@ -47,8 +47,31 @@ TABLES = {
         CREATE TABLE IF NOT EXISTS lake.coverage (
             observed_at TIMESTAMP NOT NULL, day DATE NOT NULL,
             connected BOOLEAN, tickers BIGINT, dropped_rows BIGINT)""",
+    # The labels. expiration_value is the realised value of the underlying and
+    # is shared by every market in an event, so one number labels a whole
+    # strike ladder.
+    "settlements": """
+        CREATE TABLE IF NOT EXISTS lake.settlements (
+            ticker VARCHAR NOT NULL, event_ticker VARCHAR, series VARCHAR NOT NULL,
+            result VARCHAR, settled_yes BOOLEAN, expiration_value DOUBLE,
+            close_time TIMESTAMP, expiration_time TIMESTAMP, status VARCHAR,
+            captured_at TIMESTAMP NOT NULL)""",
+    # The dimension: what a ticker means. A quote is unusable without it.
+    "markets": """
+        CREATE TABLE IF NOT EXISTS lake.markets (
+            ticker VARCHAR NOT NULL, series VARCHAR NOT NULL, event_ticker VARCHAR,
+            title VARCHAR, yes_sub_title VARCHAR, strike DOUBLE, strike_type VARCHAR,
+            open_time TIMESTAMP, close_time TIMESTAMP, expiration_time TIMESTAMP,
+            captured_at TIMESTAMP NOT NULL)""",
 }
-PARTITIONS = {"quotes": "day, series", "coverage": "day"}
+PARTITIONS = {"quotes": "day, series", "coverage": "day",
+              "settlements": "series", "markets": "series"}
+
+# Facts are appended; dimensions are upserted on a key. A market settles once,
+# and the harvester re-sees it for about two days, so appending settlements
+# would pile up duplicates that every downstream query then has to defend
+# against.
+MERGE_KEY = {"settlements": "ticker", "markets": "ticker"}
 
 
 def log(msg: str, **kw) -> None:
@@ -111,19 +134,35 @@ def load(db, path: Path, table: str) -> int:
 
     columns = [c[1] for c in db.execute(f"PRAGMA table_info('lake.{table}')").fetchall()]
     select = ", ".join(columns)
+    src = f"read_json_auto('{path}', format='newline_delimited')"
+    key = MERGE_KEY.get(table)
 
     # Data and ledger in one transaction: verified that a DuckLake transaction
     # spanning two tables produces exactly one snapshot and rolls back cleanly,
     # so a crash can never leave rows loaded but unrecorded.
     db.execute("BEGIN")
     try:
-        n = db.execute(
-            f"SELECT count(*) FROM read_json_auto('{path}', format='newline_delimited')"
-        ).fetchone()[0]
-        db.execute(
-            f"INSERT INTO lake.{table} SELECT {select} "
-            f"FROM read_json_auto('{path}', format='newline_delimited')"
-        )
+        n = db.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
+
+        if key is None:
+            db.execute(f"INSERT INTO lake.{table} SELECT {select} FROM {src}")
+        else:
+            # One row per key in the source, newest wins. MERGE has no defined
+            # behaviour when the same key appears twice on the right-hand side,
+            # and a single batch can easily carry a market twice.
+            deduped = (
+                f"(SELECT {select} FROM {src} "
+                f"QUALIFY row_number() OVER (PARTITION BY {key} "
+                f"ORDER BY captured_at DESC) = 1)"
+            )
+            sets = ", ".join(f"{c} = s.{c}" for c in columns if c != key)
+            values = ", ".join(f"s.{c}" for c in columns)
+            db.execute(f"""
+                MERGE INTO lake.{table} AS t USING {deduped} AS s
+                ON t.{key} = s.{key}
+                WHEN MATCHED THEN UPDATE SET {sets}
+                WHEN NOT MATCHED THEN INSERT VALUES ({values})""")
+
         db.execute(
             "INSERT INTO lake._batches VALUES (?, ?, ?, now())", [batch_id, table, n]
         )
