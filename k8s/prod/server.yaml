@@ -54,8 +54,10 @@ spec:
         env:
         - name: WORKDIR
           value: /workdir
-        - name: ANALYTICS_WORKDIR
-          value: /workdir/analytics
+        # ANALYTICS_WORKDIR is unset on purpose: recording is pointless without
+        # a sink to drain it, and a spool with no reader just fills to its cap
+        # and then drops with an ERROR every flush. Set it in the same change
+        # that adds the sink container.
         volumeMounts:
         - name: workdir
           mountPath: /workdir
@@ -111,28 +113,13 @@ spec:
             # of minutes. Idle the rest of the time.
             cpu: "2"
             memory: 1Gi
-      # The analytics sink. Same pod, same shared volume, no network of its own.
-      # It holds no Kalshi credentials and never talks to the exchange.
-      - image: "{{DOCKER_REPO}}/kalshi-analytics-sink:{{IMG_TAG}}"
-        imagePullPolicy: Always
-        name: analytics-sink
-        args: ["--watch"]
-        envFrom:
-        - secretRef:
-            name: kalshi-real-time-envs
-        env:
-        - name: ANALYTICS_WORKDIR
-          value: /workdir/analytics
-        volumeMounts:
-        - name: workdir
-          mountPath: /workdir
-        resources:
-          requests:
-            cpu: 50m
-            memory: 128Mi
-          limits:
-            cpu: "1"
-            memory: 1Gi
+      # The analytics sink is deliberately absent until the lake exists.
+      #
+      # It needs durable storage for DuckLake. Pointing it at the shared
+      # emptyDir would look like it was working and silently lose the whole
+      # archive on every restart, which is the exact failure mode the watchlist
+      # bug just taught us to distrust. Add it back with LAKE_CATALOG and
+      # LAKE_DATA_PATH pointing at Postgres and R2.
       restartPolicy: Always
       imagePullSecrets:
       - name: regcred
