@@ -204,6 +204,9 @@ subscribe. Run it first when something looks broken.
 
 ## Files
 
+Storing market history for model training is designed but not built:
+[`ANALYTICS.md`](ANALYTICS.md).
+
 Measured figures — render costs, compression ratios, CPU, order book drift,
 sampling times — live in [`BENCHMARKS.md`](BENCHMARKS.md), with the command to
 reproduce each.
