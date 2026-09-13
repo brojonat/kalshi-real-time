@@ -31,6 +31,12 @@ spec:
       labels:
         app: kalshi-real-time
     spec:
+      volumes:
+      # The whole interface between the two containers. emptyDir is right: a
+      # job is worthless after it has been fitted, and nothing here should
+      # survive a restart.
+      - name: workdir
+        emptyDir: {}
       containers:
       - image: "{{DOCKER_REPO}}/kalshi-real-time:{{IMG_TAG}}"
         imagePullPolicy: Always
@@ -40,6 +46,12 @@ spec:
         envFrom:
         - secretRef:
             name: kalshi-real-time-envs
+        env:
+        - name: WORKDIR
+          value: /workdir
+        volumeMounts:
+        - name: workdir
+          mountPath: /workdir
         resources:
           requests:
             cpu: 100m
@@ -62,6 +74,36 @@ spec:
             port: 8080
           initialDelaySeconds: 10
           periodSeconds: 30
+      # The Bayesian sidecar. Same pod, so it posts results to localhost and
+      # needs no service, no ingress, and no network policy of its own.
+      #
+      # A long-running watcher rather than a CronJob: PyTensor compiles the
+      # model on first use, measured at ~19s, and that cost amortises to nothing
+      # across a process lifetime but would be paid on every run of a Job.
+      - image: "{{DOCKER_REPO}}/kalshi-bayes-worker:{{IMG_TAG}}"
+        imagePullPolicy: Always
+        name: bayes-worker
+        args: ["--watch"]
+        env:
+        - name: SERVER_URL
+          value: http://localhost:8080
+        - name: WORKER_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kalshi-real-time-envs
+              key: WORKER_TOKEN
+        volumeMounts:
+        - name: workdir
+          mountPath: /workdir
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            # Sampling is the spike: two chains for a few seconds, every couple
+            # of minutes. Idle the rest of the time.
+            cpu: "2"
+            memory: 1Gi
       restartPolicy: Always
       imagePullSecrets:
       - name: regcred

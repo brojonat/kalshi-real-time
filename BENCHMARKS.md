@@ -210,7 +210,53 @@ Production over 24 hours: **90 planned cycles** (~15 min apart, as configured),
 
 ---
 
-## 6. Connectivity
+## 6. Bayesian worker
+
+One 188-strike KXBTCD ladder, linux/amd64 container, `--cpus=2`.
+
+| Method | Time | r̂ max | div | ESS min | Converged |
+| --- | ---: | ---: | ---: | ---: | :--: |
+| MAP (scipy least squares) | **22 ms** | — | — | — | n/a |
+| NUTS, naive prior, 200/200×2 | 18.0 s | 1.080 | 0 | 33 | ✗ |
+| NUTS, scaled, 200/200×2 | 12.6 s | 1.020 | 0 | 97 | ✗ |
+| **NUTS, scaled, 500/500×2** | **3.9 s** | 1.000 | 0 | 283 | ✓ |
+| NUTS, scaled, 1000/1000×4 | 6.4 s | 1.010 | 2 | 958 | ✓ |
+
+More tuning is *faster*: an under-tuned sampler never adapts a workable step
+size. "Scaled" means sampling in units of the 22ms MAP fit rather than against a
+prior a hundred times wider than the posterior.
+
+**PyTensor compile dominates the first fit.** Three jobs in one process:
+
+```
+job 1:  23132 ms      <- includes ~19s model compile
+job 2:   3394 ms
+job 3:   3620 ms
+```
+
+That is why the worker is a long-running watcher and not a CronJob.
+
+**Without `g++` in the image** PyTensor falls back to a pure-Python backend and
+the same ladder takes over ten minutes, announced by a single WARNING line.
+
+## 7. Go vs Python ingest
+
+Same 464 markets, same feed, same moment, `ticker` + `orderbook_delta` with book
+maintenance in both. Go run with rendering suppressed
+(`FRAME_INTERVAL_MS=3600000`) to isolate ingest.
+
+| | CPU (1 core) | RSS |
+| --- | ---: | ---: |
+| Go | **3.4%** | 16 MB |
+| Python, asyncio + stdlib json | 4.0% | 43 MB |
+| Python, asyncio + orjson | 4.3% | 39 MB |
+
+~1.2× CPU and ~2.4× memory, both negligible at this scale. orjson made no
+difference, so JSON decoding is not the constraint — the asyncio/TLS path is.
+Recorded because it answers "could this be Python instead of Go" with a number
+rather than a preference.
+
+## 8. Connectivity
 
 ```bash
 make smoke
@@ -234,7 +280,7 @@ credentials. REST market reads work unauthenticated; the WebSocket does not.
 ```bash
 make test                    # correctness
 go test -bench=. -benchtime=3s -count=3 -run=XXX ./...   # §1
-make smoke                   # §6
+make smoke                   # §8
 make run                     # then §2 and §4 against localhost:8080
 PPROF_ADDR=localhost:6060 make run                       # §4 profile
 ```

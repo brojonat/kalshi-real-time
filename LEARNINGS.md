@@ -203,6 +203,99 @@ the push output shows the mismatch; only the two tags side by side do.
 it. Any `$(shell ...)` whose output can change between calls -- timestamps,
 random values, anything reading mutable state -- must be immediately assigned.
 
+## A model that fits badly samples quickly
+
+**What happened.** An early timing run put PyMC at 8.3s for this ladder, and
+that number went into an architecture recommendation. The model had a sign
+error -- `-(log(K) - mu)` -- so it fitted an increasing curve to a decreasing
+one. The corrected model, with the same data and settings, would not converge in
+ten minutes.
+
+**Why it was surprising.** Nothing failed. The sampler ran, returned draws, and
+reported a plausible elapsed time. A badly-fitting model has a flat, diffuse
+posterior that NUTS crosses easily; a well-fitting one concentrates into a
+narrow ridge that is genuinely hard to explore. **Fast sampling is weak evidence
+that a model is wrong, not that it is right.**
+
+**How to avoid it.** Never quote a sampling time without the diagnostics beside
+it. r̂, divergences and ESS are what say whether the number means anything, and
+they are free. The worker reports all three and refuses to have its output drawn
+without them.
+
+## PyTensor silently runs 200x slower without a C compiler
+
+**What happened.** The worker appeared to hang: a ladder that samples in ~4s
+took over ten minutes in the container.
+
+**Why it was surprising.** The cause is one line of output --
+`WARNING (pytensor.configdefaults): g++ not detected!` -- among pages of
+sampler chatter, and it is a warning rather than an error. `python:3.12-slim`
+has no compiler, so PyTensor quietly falls back to a pure-Python backend.
+Setting `PYTENSOR_FLAGS=cxx=` to silence the warning makes it permanent, which
+is the trap: the fix for the message is the cause of the slowness.
+
+**How to avoid it.** Install `g++` in any image that runs PyMC, and assert it:
+`pytensor.config.cxx != ""`. The worker Dockerfile does both.
+
+## Under-tuned NUTS is slower, not faster
+
+**What happened.** Cutting tuning to save time made sampling three times
+slower. Measured on one 188-strike ladder: 200 draws / 200 tune took 12.6s and
+did not converge (r̂ 1.02); 500/500 took 3.9s and did (r̂ 1.000).
+
+**Why it was surprising.** Every other knob in this project trades work for
+time linearly. Tuning does not: it is where NUTS adapts its step size and mass
+matrix, and a sampler that never found a workable step size spends the draw
+phase taking tiny steps and rejecting.
+
+**How to avoid it.** Treat tuning as setup, not as a budget to trim. If
+sampling is slow, look at the diagnostics before reaching for fewer draws.
+
+## A prior on the wrong scale is a geometry problem, not a modelling one
+
+**What happened.** `sigma ~ HalfNormal(0.2)` against a posterior concentrated
+near 0.002 -- a hundred times smaller. NUTS spent its whole budget hunting for
+the right order of magnitude: 18s and still unconverged.
+
+**How to avoid it.** Fit the cheap thing first. A 22ms least-squares fit gives
+the location and scale; sample in units of that (`sigma = sigma_map *
+exp(z)`, `z ~ Normal(0, 0.5)`) so the sampler explores a unit-ish geometry.
+The MAP fit pays for itself twice, since it is also fast enough to be the
+between-samples fallback.
+
+## A credible band can be correct and useless
+
+**What happened.** The 95% band rendered on the implied-probability chart and
+was invisible. Nothing was broken: with a hundred quoted strikes the posterior
+is about 1.4c wide, which is three pixels on a 0-100c axis, on a curve that is
+already near-vertical.
+
+**Why it was surprising.** The band is the headline output of the whole
+exercise, and it is real -- it just has no room on that axis.
+
+**How to avoid it.** Plot the quantity on an axis where it is legible. The same
+posterior as a residual -- model minus market, in cents, per strike -- fits a
++-3c axis and shows structure the CDF cannot: the market prices tails richer
+than a lognormal, visible as green below the median and red above.
+
+## A more specific bind wins, and containers see a different server
+
+**What happened.** The worker got `404 page not found` posting to
+`host.docker.internal:8080`, while the identical request from the host got the
+correct `400`. The route was registered and the binary was current.
+
+**Why it was surprising.** `GET /healthz` succeeded from the container, which
+looked like proof it was talking to the right server. It was not: the body was
+`ok`, and this server answers `{"status":"ok"}`. An unrelated local process was
+bound to `127.0.0.1:8080` while this one binds the wildcard, and a specific bind
+wins for traffic arriving on that address.
+
+**How to avoid it.** When two clients disagree about the same URL, check *what
+answered*, not just the status code -- a response body that does not match your
+own handler is the tell. `lsof -nP -iTCP:8080 -sTCP:LISTEN` names the process.
+This cannot happen in the pod, where the sidecar shares a network namespace
+with one server.
+
 ## Wrapping http.ResponseWriter breaks SSE
 
 **What happened.** Not hit here, because this app's only middleware is a

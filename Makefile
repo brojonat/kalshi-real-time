@@ -58,13 +58,28 @@ RESOLVED_TAG := $(shell git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d-%
 IMG_TAG ?= $(RESOLVED_TAG)
 IMG := $(DOCKER_REPO)/kalshi-real-time:$(IMG_TAG)
 
+WORKER_IMG := $(DOCKER_REPO)/kalshi-bayes-worker:$(IMG_TAG)
+
 .PHONY: docker-build
-docker-build: ## Build the container image
+docker-build: ## Build the server container image
 	docker build -t $(IMG) -f Dockerfile .
 
+.PHONY: worker-build
+worker-build: ## Build the Bayesian worker image
+	docker build -t $(WORKER_IMG) worker/
+
 .PHONY: docker-push
-docker-push: docker-build ## Build and push the container image
+docker-push: docker-build worker-build ## Build and push both images
 	docker push $(IMG)
+	docker push $(WORKER_IMG)
+
+.PHONY: worker-run
+worker-run: worker-build ## Run the worker against a local server (SERVER_URL, WORKER_TOKEN)
+	@mkdir -p workdir/in
+	docker run --rm -v "$(PWD)/workdir:/workdir" \
+		-e SERVER_URL=$${SERVER_URL:-http://host.docker.internal:8081} \
+		-e WORKER_TOKEN=$${WORKER_TOKEN:-devtoken} \
+		--cpus=2 $(WORKER_IMG) --watch
 
 .PHONY: k8s-preview
 k8s-preview: ## Render the manifests without applying them
@@ -74,7 +89,7 @@ k8s-preview: ## Render the manifests without applying them
 deploy: docker-push ## Build, push, and apply to the cluster
 	@test -f .env.prod || { echo ".env.prod is missing; see .env.example"; exit 1; }
 	kustomize build --load-restrictor=LoadRestrictionsNone k8s/prod | 	sed -e "s;{{DOCKER_REPO}};$(DOCKER_REPO);g" -e "s;{{IMG_TAG}};$(IMG_TAG);g" | 	kubectl apply -f -
-	kubectl rollout status deployment/kalshi-real-time --timeout=120s
+	kubectl rollout status deployment/kalshi-real-time --timeout=300s
 
 .PHONY: k8s-status
 k8s-status: ## Show deployment, pods, and ingress

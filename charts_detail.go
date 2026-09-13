@@ -225,3 +225,76 @@ func humanDuration(d time.Duration) string {
 	}
 	return fmt.Sprintf("%.0fs", d.Seconds())
 }
+
+// edgeChart plots model minus market, in cents, at every strike.
+//
+// The credible band on the CDF is the wrong place to look for this. A ladder
+// with a hundred quoted strikes pins the distribution down hard -- the 95% band
+// comes out around 1.4c wide, which on a 0-100c axis is three pixels, on a curve
+// that is already near-vertical. The information is real but invisible.
+//
+// The residual is the same posterior expressed on an axis where it is legible,
+// and it is the quantity a person actually wants: where does the model think
+// the market has mispriced a contract, and by how much. Zero is the market
+// agreeing with the fit.
+func edgeChart(post *Posterior) template.HTML {
+	const w, h = 740.0, 150.0
+	const padL, padR, padT, padB = 40.0, 12.0, 14.0, 26.0
+
+	if post == nil || !post.OK || len(post.Edges) < 2 {
+		return ""
+	}
+
+	lo, hi := 0.0, 0.0
+	minK, maxK := post.Edges[0].Strike, post.Edges[0].Strike
+	for _, e := range post.Edges {
+		lo = math.Min(lo, e.EdgeCents)
+		hi = math.Max(hi, e.EdgeCents)
+		minK = math.Min(minK, e.Strike)
+		maxK = math.Max(maxK, e.Strike)
+	}
+	// Keep zero centred and never let a flat day inflate noise into drama.
+	span := math.Max(math.Max(math.Abs(lo), math.Abs(hi)), 1.0) * 1.15
+
+	x := func(v float64) float64 { return scale(v, minK, maxK, padL, w-padR) }
+	y := func(v float64) float64 { return scale(v, -span, span, h-padB, padT) }
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg id="edges" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %g %g" width="100%%" role="img" aria-label="Model minus market, in cents, by strike">`, w, h)
+
+	for _, c := range []float64{-span, 0, span} {
+		stroke := "#8883"
+		if c == 0 {
+			stroke = "#8886"
+		}
+		fmt.Fprintf(&b, `<line x1="%g" y1="%.1f" x2="%g" y2="%.1f" stroke="%s"/>`, padL, y(c), w-padR, y(c), stroke)
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="end" font-size="10" fill="#888">%+.1f¢</text>`, padL-5, y(c)+3, c)
+	}
+
+	barW := math.Max((w-padL-padR)/float64(len(post.Edges))*0.7, 1.2)
+	for i, e := range post.Edges {
+		top, bottom := y(e.EdgeCents), y(0)
+		if top > bottom {
+			top, bottom = bottom, top
+		}
+		// Colour by direction, opacity by confidence: a 2c edge the posterior is
+		// unsure about should not shout louder than a 1c edge it is sure of.
+		fill := "#ef4444"
+		conf := 1 - e.ProbMarketTooLow
+		if e.EdgeCents > 0 {
+			fill, conf = "#22c55e", e.ProbMarketTooLow
+		}
+		fmt.Fprintf(&b, `<rect class="lvl" id="edge-%d" x="%.1f" y="%.1f" width="%.2f" height="%.1f" fill="%s" fill-opacity="%.2f" rx="1"><title>%s: market %.1f¢, model %.1f¢, edge %+.2f¢ (P=%.2f)</title></rect>`,
+			i, x(e.Strike)-barW/2, top, barW, math.Max(bottom-top, 0.6), fill, 0.35+0.65*conf,
+			e.Ticker, e.Market*100, e.Model*100, e.EdgeCents, conf)
+	}
+
+	for _, s := range []float64{minK, (minK + maxK) / 2, maxK} {
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="middle" font-size="10" fill="#888">%s</text>`,
+			x(s), h-padB+16, humanStrike(s))
+	}
+	fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="end" font-size="10" fill="#888">green: model above market &middot; opacity = posterior confidence</text>`, w-padR, 10.0)
+
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}

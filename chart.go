@@ -135,7 +135,7 @@ func scale(v, dmin, dmax, rmin, rmax float64) float64 {
 // alternatives (candidates, teams). Drawing a CDF curve through named outcomes
 // would interpolate between categories that have no order, so the two get
 // different charts rather than one compromise.
-func seriesChart(states []State) (template.HTML, string) {
+func seriesChart(states []State, post *Posterior) (template.HTML, string) {
 	strikes := 0
 	for _, st := range states {
 		if _, ok := strikeOf(st.Market.Ticker); ok {
@@ -143,12 +143,12 @@ func seriesChart(states []State) (template.HTML, string) {
 		}
 	}
 	if strikes >= 5 {
-		return chartSVG(states), "Implied probability by strike"
+		return chartSVG(states, post), "Implied probability by strike"
 	}
 	return outcomeChart(states), "Implied probability by outcome"
 }
 
-func chartSVG(states []State) template.HTML {
+func chartSVG(states []State, post *Posterior) template.HTML {
 	series := buildSeries(states)
 
 	minStrike, maxStrike := 0.0, 0.0
@@ -180,6 +180,13 @@ func chartSVG(states []State) template.HTML {
 			padL, y(c), chartW-padR, y(c))
 		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" text-anchor="end" font-size="10" fill="#888">%g¢</text>`,
 			padL-6, y(c)+3, c)
+	}
+
+	// The posterior band goes down first, so the market's own dots draw on top
+	// of it. A fit that did not converge is not drawn at all -- see the note
+	// under the chart, which says so rather than leaving a silent gap.
+	if post != nil && post.OK && len(post.Curve) >= 2 {
+		writeBand(&b, post, x, y)
 	}
 
 	// Strike labels at both ends and the middle.
@@ -223,6 +230,35 @@ func chartSVG(states []State) template.HTML {
 
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
+}
+
+// writeBand draws the 95% credible region and the posterior mean.
+//
+// The band is the point of the whole exercise: the market quotes a step
+// function of independently-priced contracts, and this is the range of smooth
+// distributions consistent with all of them at once. Where the band is narrow
+// the ladder agrees with itself; where it is wide, it does not.
+func writeBand(b *strings.Builder, post *Posterior, x, y func(float64) float64) {
+	curve := post.Curve
+
+	// Upper edge left-to-right, then lower edge right-to-left: one closed
+	// polygon rather than two lines and a fill rule.
+	pts := make([]string, 0, len(curve)*2)
+	for _, c := range curve {
+		pts = append(pts, fmt.Sprintf("%.1f,%.1f", x(c.Strike), y(c.Hi*100)))
+	}
+	for i := len(curve) - 1; i >= 0; i-- {
+		pts = append(pts, fmt.Sprintf("%.1f,%.1f", x(curve[i].Strike), y(curve[i].Lo*100)))
+	}
+	fmt.Fprintf(b, `<polygon id="band" points="%s" fill="#a78bfa33" stroke="none"/>`,
+		strings.Join(pts, " "))
+
+	mean := make([]string, 0, len(curve))
+	for _, c := range curve {
+		mean = append(mean, fmt.Sprintf("%.1f,%.1f", x(c.Strike), y(c.Mean*100)))
+	}
+	fmt.Fprintf(b, `<polyline id="band-mean" points="%s" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+		strings.Join(mean, " "))
 }
 
 func humanStrike(v float64) string {

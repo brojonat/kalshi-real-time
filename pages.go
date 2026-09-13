@@ -162,6 +162,11 @@ type Renderer struct {
 	books   map[string]*Book
 	history map[string][]Sample
 
+	// posteriors are produced out of process on a slow cadence; dirtySeries is
+	// how a fit arriving between quotes still repaints its page.
+	posteriors  *Posteriors
+	dirtySeries map[string]bool
+
 	// trimmed counts how often a book had to be pruned against the ticker.
 	// Nonzero is expected; growing fast means the feed is unhealthy.
 	trimmed atomic.Int64
@@ -179,15 +184,17 @@ type marketSnapshot struct {
 
 func NewRenderer(logger *slog.Logger, bus *Bus, pages *Pages, series []string) *Renderer {
 	return &Renderer{
-		logger:  logger,
-		bus:     bus,
-		pages:   pages,
-		series:  series,
-		states:  make(map[string]State),
-		dirty:   make(map[string]bool),
-		info:    make(map[string]SeriesInfo),
-		books:   make(map[string]*Book),
-		history: make(map[string][]Sample),
+		logger:      logger,
+		bus:         bus,
+		pages:       pages,
+		series:      series,
+		states:      make(map[string]State),
+		dirty:       make(map[string]bool),
+		info:        make(map[string]SeriesInfo),
+		books:       make(map[string]*Book),
+		history:     make(map[string][]Sample),
+		posteriors:  NewPosteriors(),
+		dirtySeries: make(map[string]bool),
 	}
 }
 
@@ -354,6 +361,18 @@ func (r *Renderer) snapshot(ticker string) (marketSnapshot, bool) {
 	return snap, true
 }
 
+// PutPosterior stores a fit and schedules its series page for a repaint.
+func (r *Renderer) PutPosterior(p *Posterior) {
+	r.posteriors.Put(p)
+	r.mu.Lock()
+	r.dirtySeries[p.Series] = true
+	r.mu.Unlock()
+}
+
+func (r *Renderer) posterior(series string) (*Posterior, bool) {
+	return r.posteriors.Get(series)
+}
+
 // tick re-renders the pages whose data actually changed.
 //
 // Who is *reading* a page is deliberately not part of this decision. Rendering
@@ -364,9 +383,11 @@ func (r *Renderer) tick() {
 	r.mu.Lock()
 	dirty := r.dirty
 	r.dirty = make(map[string]bool, len(dirty))
+	dirtySeries := r.dirtySeries
+	r.dirtySeries = make(map[string]bool, len(dirtySeries))
 	r.mu.Unlock()
 
-	if len(dirty) == 0 {
+	if len(dirty) == 0 && len(dirtySeries) == 0 {
 		return // nothing moved; every page is already correct
 	}
 
@@ -383,7 +404,7 @@ func (r *Renderer) tick() {
 	//
 	// The index is always rendered: it is the entry point, it aggregates every
 	// series, and at ~72us it is the cheapest page on the site.
-	series := make(map[string]bool, len(r.series))
+	series := dirtySeries
 	for ticker := range dirty {
 		if page, ok := r.pages.Get(marketKey(ticker)); ok && page.Viewers() > 0 {
 			r.render(marketKey(ticker))

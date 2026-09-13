@@ -20,7 +20,20 @@
 - [x] Deploy to kalshi.brojonat.com (k8s, traefik, cert-manager)
 - [x] Consolidate measurements into BENCHMARKS.md
 
+- [x] Bayesian sidecar: job file in, posterior out, rendered as band + residuals
+
 ## Next
+
+- [ ] Decide the posterior UI properly. The residual chart is the useful view;
+      the CDF band is real but invisible at 1.4¢ on a 0–100¢ axis. Candidates:
+      surface the largest edges in the market table, or on the market page
+- [ ] Run the MAP fit (22ms) in-process for a per-tick curve, with MCMC only
+      refreshing the band. The fast/slow split is why "real-time Bayesian" is
+      possible at all
+- [ ] Fit every expiration, not just the busiest. Term structure across three
+      ladders is the more interesting object
+- [ ] The lognormal is a placeholder. It underprices tails relative to the
+      market — visible as sign structure in the residual chart
 
 - [ ] Refresh the watchlist on a cadence. It is selected once at boot and never
       updated, so daily contracts (KXBTCD, KXETHD, ...) expire and the app

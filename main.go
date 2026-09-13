@@ -39,9 +39,10 @@ import (
 )
 
 type App struct {
-	logger   *slog.Logger
-	pages    *Pages
-	renderer *Renderer
+	logger      *slog.Logger
+	pages       *Pages
+	renderer    *Renderer
+	workerToken string
 }
 
 // defaultSeries is a spread of the exchange's busiest markets, picked by
@@ -58,6 +59,12 @@ type config struct {
 	maxMarkets    int
 	logLevel      string
 	frameInterval time.Duration
+
+	// The Bayesian sidecar. workdir is shared with it; the token authenticates
+	// results coming back. Empty token disables the intake endpoint entirely.
+	workdir        string
+	workerToken    string
+	posteriorEvery time.Duration
 }
 
 func loadConfig() config {
@@ -71,6 +78,12 @@ func loadConfig() config {
 		// How often the shared renderer publishes a frame. Ticks where
 		// nothing changed cost nothing, so this is a ceiling, not a rate.
 		frameInterval: time.Duration(envInt("FRAME_INTERVAL_MS", 100)) * time.Millisecond,
+
+		workdir:     env("WORKDIR", "./workdir"),
+		workerToken: env("WORKER_TOKEN", ""),
+		// Deliberately slow. A fit costs ~3.4s of sampling and describes a
+		// distribution that moves on the scale of minutes, not quotes.
+		posteriorEvery: time.Duration(envInt("POSTERIOR_INTERVAL_S", 120)) * time.Second,
 	}
 }
 
@@ -108,7 +121,7 @@ func run() error {
 	bus := NewBus()
 	pages := NewPages()
 	renderer := NewRenderer(logger, bus, pages, cfg.series)
-	app := &App{logger: logger, pages: pages, renderer: renderer}
+	app := &App{logger: logger, pages: pages, renderer: renderer, workerToken: cfg.workerToken}
 
 	// Load each series independently. One bad or retired series ticker should
 	// cost its own section, not the whole dashboard.
@@ -142,6 +155,16 @@ func run() error {
 	renderer.tick() // draw every page once so the first request is complete
 
 	go renderer.Run(ctx, cfg.frameInterval)
+
+	// Job production for the Bayesian sidecar. Without a token there is no way
+	// for results to come back, so there is no point producing work.
+	if cfg.workerToken == "" {
+		logger.Info("bayesian sidecar disabled (WORKER_TOKEN unset)")
+	} else {
+		jobs := NewJobWriter(renderer, cfg.workdir, cfg.posteriorEvery)
+		go jobs.Run(ctx)
+		logger.Info("bayesian sidecar enabled", "workdir", cfg.workdir, "every", cfg.posteriorEvery)
+	}
 
 	// The ingest goroutine owns the Kalshi connection for the life of the
 	// process and reconnects on its own; it only returns when ctx is done. Its

@@ -49,6 +49,18 @@ All notable changes to this project are documented here. The format follows
 - Bus drop counter, logged when nonzero, because a dropped order book delta
   silently corrupts a book.
 
+- Bayesian sidecar. A container that reads a job file, fits a latent settlement
+  distribution to a whole strike ladder with PyMC, and posts the posterior back
+  to `POST /api/posterior`. No HTTP server, no Kalshi credentials, no knowledge
+  of the exchange — the interface is `worker/CONTRACT.md`.
+- Credible band on the series chart, and a "model minus market" residual chart,
+  which is where the posterior is actually legible.
+- `ok` gate on every fit: r̂, divergences and ESS decide whether a curve is
+  drawn at all. A non-converged fit is reported on the page, not rendered.
+- Kubernetes sidecar in the same pod, sharing an `emptyDir` and posting to
+  localhost. A watcher rather than a CronJob, because PyTensor's ~19s compile
+  amortises across a process lifetime.
+
 ### Changed
 
 - Replace the embedded NATS broker and per-connection KV watchers with a plain

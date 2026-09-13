@@ -83,6 +83,9 @@ var tmpl = template.Must(template.New("layout").Parse(`
 <div class="sub">{{.Category}} &middot; {{.Series}} &middot; {{.Total}} markets &middot; {{.LiveCount}} live &middot; {{.Volume}} traded</div>
 <h2>{{.ChartLabel}}</h2>
 {{.Chart}}
+{{if .Model}}<div class="sub">{{.Model}}</div>{{end}}
+{{if .Edges}}<h2>Model minus market &mdash; where the fit disagrees</h2>
+{{.Edges}}{{end}}
 <h2>Busiest {{len .Rows}} of {{.Total}}</h2>
 <table>
 <thead><tr>
@@ -292,12 +295,14 @@ type seriesData struct {
 	Series     string
 	Title      string
 	Category   string
+	Model      string
 	Rows       []Row
 	Total      int
 	LiveCount  int
 	Volume     string
 	Chart      template.HTML
 	ChartLabel string
+	Edges      template.HTML
 }
 
 func (r *Renderer) seriesView(name string) seriesData {
@@ -314,7 +319,11 @@ func (r *Renderer) seriesView(name string) seriesData {
 		dollars += float64(st.Ticker.DollarVolume)
 	}
 	data.Volume = money(dollars)
-	data.Chart, data.ChartLabel = seriesChart(states)
+
+	post, _ := r.posterior(name)
+	data.Chart, data.ChartLabel = seriesChart(states, post)
+	data.Model = modelNote(post)
+	data.Edges = edgeChart(post)
 
 	// Busiest first for the table, then back to ticker order so an unchanged
 	// market renders byte-identically.
@@ -394,6 +403,22 @@ func (r *Renderer) marketView(ticker string) (marketData, bool) {
 		data.Spread = fmt.Sprintf("%.0f¢ bid / %.0f¢ ask — %.0f¢ wide", bid, ask, ask-bid)
 	}
 	return data, true
+}
+
+// modelNote says what the overlay is and how old it is.
+//
+// A posterior is minutes old against quotes that are seconds old. Saying so is
+// the difference between a reader calibrating on it and over-trusting it.
+func modelNote(p *Posterior) string {
+	if p == nil {
+		return ""
+	}
+	if !p.OK {
+		return fmt.Sprintf("model %s did not converge (r̂ %.3f, %d divergences) — not drawn",
+			p.Model, p.Diagnostic.RHatMax, p.Diagnostic.Divergences)
+	}
+	return fmt.Sprintf("shaded band: %s posterior, 95%% credible — median $%s, fitted %s ago in %.1fs",
+		p.Model, humanStrike(p.Params.Median)[1:], humanDuration(p.Age()), float64(p.ElapsedMs)/1000)
 }
 
 func money(v float64) string {
@@ -564,6 +589,10 @@ func routes(a *App) http.Handler {
 	mux.Handle("GET /markets/{ticker}", a.handleMarket())
 	mux.Handle("GET /markets/{ticker}/stream",
 		a.handleStream(func(r *http.Request) string { return marketKey(r.PathValue("ticker")) }))
+
+	// The worker's only way in. Authenticated because this process is also
+	// behind a public ingress.
+	mux.Handle("POST /api/posterior", a.handlePosterior(a.workerToken))
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

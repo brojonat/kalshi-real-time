@@ -86,6 +86,45 @@ NATS earns its place when the bus has to cross a process boundary — multiple
 replicas each holding connections, sharing one ingest. The seam is `Bus`: give
 it a NATS-backed implementation and nothing downstream changes.
 
+## The Bayesian sidecar
+
+```
+server  --writes-->  /workdir/in/<job>.json
+worker  --fits---->  PyMC, ~3.4s of sampling
+worker  --POST---->  /api/posterior      (X-Worker-Token)
+server  --renders->  band + residuals, pushed down the same SSE stream
+```
+
+A ladder quotes P(settle ≥ k) at many strikes, priced independently by
+different people. Fitting one latent distribution to the whole ladder gives a
+coherent curve, a credible band, and a per-contract statement of where the
+model disagrees with the market.
+
+**It has to be out of process.** Sampling takes seconds against a 100ms render
+tick and roughly one quote per market per second — three orders of magnitude
+apart. Nothing about that changes with a different language.
+
+**The worker holds no credentials.** Everything it needs arrives in the job
+file; it cannot reach Kalshi and does not know the exchange exists. The
+interface is a directory and one authenticated endpoint —
+[`worker/CONTRACT.md`](worker/CONTRACT.md).
+
+**A fit that did not converge is not drawn.** The worker reports `ok` from its
+own r̂, divergence and ESS checks, and the page says the model did not converge
+rather than showing a confident wrong curve.
+
+Run it locally:
+
+```bash
+WORKER_TOKEN=devtoken make run      # server writes jobs
+make worker-run                     # worker fits and posts back
+```
+
+In production it is a sidecar in the same pod, sharing an `emptyDir` and
+posting to `localhost`. A watcher rather than a CronJob: PyTensor compiles the
+model on first use (~19s) and that amortises across a process lifetime but
+would be paid on every run of a Job.
+
 ## Routes
 
 | Route                          | Job                                     |
@@ -94,6 +133,7 @@ it a NATS-backed implementation and nothing downstream changes.
 | `GET /series/{series}`         | One series: chart + busiest markets     |
 | `GET /markets/{ticker}`        | One market: odds history + order book   |
 | `GET /{...}/stream`            | The one long-lived read for that page   |
+| `POST /api/posterior`          | Worker results in (token required)      |
 | `GET /healthz`                 | Liveness                                |
 
 Each page has exactly one stream, and the stream key is the page's own URL.
@@ -164,10 +204,9 @@ subscribe. Run it first when something looks broken.
 
 ## Files
 
-Measured figures — render costs, compression ratios, CPU, order book drift —
-live in [`BENCHMARKS.md`](BENCHMARKS.md), with the command to reproduce each.
-
-## Files
+Measured figures — render costs, compression ratios, CPU, order book drift,
+sampling times — live in [`BENCHMARKS.md`](BENCHMARKS.md), with the command to
+reproduce each.
 
 `main.go` wiring and config · `kalshi.go` signing, REST, WS client ·
 `bus.go` event fan-out · `pages.go` page cache and renderer ·
