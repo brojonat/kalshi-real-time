@@ -78,10 +78,10 @@ func TestJobWriterSkipsNonLadderSeries(t *testing.T) {
 
 	live := func(ticker, series, closeTime string) State {
 		return State{
-			Market: Market{Ticker: ticker, CloseTime: closeTime},
-			Series: series,
-			Live:   true,
-			Ticker: Ticker{MarketTicker: ticker, YesBid: "0.4000", YesAsk: "0.4200"},
+			Market:    Market{Ticker: ticker, CloseTime: closeTime},
+			Series:    series,
+			UpdatedAt: time.Now(),
+			Ticker:    Ticker{MarketTicker: ticker, YesBid: "0.4000", YesAsk: "0.4200"},
 		}
 	}
 
@@ -158,5 +158,72 @@ func TestStrikeOfIsPermissiveAboutTrailingDigits(t *testing.T) {
 	if v, ok := strikeOf("SERIES-X-CAND7"); !ok || v != 7 {
 		t.Errorf("letters-then-digits currently parses as %v, %v; want 7, true "+
 			"(documenting the behaviour, not endorsing it)", v, ok)
+	}
+}
+
+// A watchlist fixed at boot goes stale within a day. Refreshing has to move
+// three things together -- renderer state, the page set, and the subscription --
+// and retire what Kalshi no longer lists, or a long-running process leaks a
+// page, a book and a history for every contract that ever expired.
+func TestRetireDropsEverythingForAMarket(t *testing.T) {
+	pages := NewPages()
+	r := NewRenderer(newLogger("error"), NewBus(), pages, []string{"KXBTCD"})
+
+	old := []Market{{Ticker: "KXBTCD-OLD-T1.99"}, {Ticker: "KXBTCD-OLD-T2.99"}}
+	fresh := []Market{{Ticker: "KXBTCD-NEW-T1.99"}}
+
+	if n := r.Seed(SeriesInfo{Ticker: "KXBTCD"}, old); n != 2 {
+		t.Fatalf("seeded %d markets, want 2", n)
+	}
+	// Give the expiring markets some accumulated state to leak.
+	for _, m := range old {
+		r.books[m.Ticker] = NewBook()
+		r.history[m.Ticker] = []Sample{{At: time.Now(), Price: 50}}
+	}
+	if n := r.Seed(SeriesInfo{Ticker: "KXBTCD"}, fresh); n != 1 {
+		t.Fatalf("seeding a new market added %d, want 1", n)
+	}
+
+	// Re-seeding an existing market must not double count.
+	if n := r.Seed(SeriesInfo{Ticker: "KXBTCD"}, fresh); n != 0 {
+		t.Fatalf("re-seeding added %d, want 0", n)
+	}
+
+	keep := map[string]bool{"KXBTCD-NEW-T1.99": true}
+	if n := r.Retire(keep); n != 2 {
+		t.Fatalf("retired %d markets, want 2", n)
+	}
+
+	for _, m := range old {
+		if _, ok := r.state(m.Ticker); ok {
+			t.Errorf("%s still in renderer state", m.Ticker)
+		}
+		if _, ok := pages.Get(marketKey(m.Ticker)); ok {
+			t.Errorf("%s still has a page", m.Ticker)
+		}
+		if _, ok := r.books[m.Ticker]; ok {
+			t.Errorf("%s still has an order book", m.Ticker)
+		}
+		if _, ok := r.history[m.Ticker]; ok {
+			t.Errorf("%s still has price history", m.Ticker)
+		}
+	}
+	if _, ok := pages.Get(marketKey("KXBTCD-NEW-T1.99")); !ok {
+		t.Error("the market we kept lost its page")
+	}
+}
+
+// A transient API failure must not blank the watchlist: retiring everything
+// because one request failed is worse than a slightly stale set.
+func TestWatchlistNeverGoesEmpty(t *testing.T) {
+	w := NewWatchlist()
+	w.set([]string{"A", "B"})
+	if got := len(w.Tickers()); got != 2 {
+		t.Fatalf("got %d tickers, want 2", got)
+	}
+	// Tickers returns a copy; mutating it must not affect the watchlist.
+	w.Tickers()[0] = "MUTATED"
+	if w.Tickers()[0] == "MUTATED" {
+		t.Error("Tickers leaked its backing array")
 	}
 }

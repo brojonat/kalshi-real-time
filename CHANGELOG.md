@@ -61,7 +61,19 @@ All notable changes to this project are documented here. The format follows
   localhost. A watcher rather than a CronJob, because PyTensor's ~19s compile
   amortises across a process lifetime.
 
-### Fixed (sidecar)
+### Fixed
+
+- Re-pick the watchlist on a cadence. It was chosen once at boot, so a pod left
+  running served whatever it found on day one: after 27 days every price was
+  frozen at the moment those contracts settled and the stream pushed nothing.
+  Refreshing reconciles renderer state, the page set and the WebSocket
+  subscription together, and retires markets Kalshi no longer lists so a
+  long-running process stops leaking a page, an order book and a price history
+  for every expired contract.
+- Derive the live indicator from quote recency instead of storing a bool set on
+  the first quote and never cleared. The old flag could not go back to false,
+  so a month-old watchlist of settled contracts displayed "479 markets, 479
+  live" and looked healthy — which is why the stale watchlist went unnoticed. (sidecar)
 
 - Write one job file per series, overwritten, instead of one per cycle.
   Timestamped names let jobs queue up whenever the worker was slow, and it would

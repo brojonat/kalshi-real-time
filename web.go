@@ -162,7 +162,7 @@ func newRow(st State) Row {
 		Volume:       whole(st.Ticker.Volume),
 		OpenInterest: whole(st.Ticker.OpenInterest),
 		Updated:      updated,
-		Live:         st.Live,
+		Live:         st.IsLive(),
 	}
 }
 
@@ -258,7 +258,7 @@ func (r *Renderer) indexView() indexData {
 		var bestLabel string
 
 		for _, st := range states {
-			if st.Live {
+			if st.IsLive() {
 				row.LiveCount++
 			}
 			seriesDollars += float64(st.Ticker.DollarVolume)
@@ -313,7 +313,7 @@ func (r *Renderer) seriesView(name string) seriesData {
 
 	var dollars float64
 	for _, st := range states {
-		if st.Live {
+		if st.IsLive() {
 			data.LiveCount++
 		}
 		dollars += float64(st.Ticker.DollarVolume)

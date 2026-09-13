@@ -22,7 +22,23 @@ type State struct {
 	Series    string
 	Ticker    Ticker
 	UpdatedAt time.Time
-	Live      bool
+}
+
+// liveWindow is how recently a market must have quoted to count as live.
+//
+// Generous, because a thin market can legitimately sit still for minutes. The
+// point is not precision, it is that the answer can become false again.
+const liveWindow = 10 * time.Minute
+
+// IsLive reports whether this market has quoted recently.
+//
+// Derived rather than stored. It used to be a bool set on the first quote and
+// never cleared, which meant a market that stopped updating still showed a
+// green dot -- so a deployment serving a month-old watchlist of settled
+// contracts displayed "479 markets, 479 live" and looked perfectly healthy. A
+// health indicator that cannot go back to false is not one.
+func (s State) IsLive() bool {
+	return !s.UpdatedAt.IsZero() && time.Since(s.UpdatedAt) < liveWindow
 }
 
 // Sample is one point of price history, in YES cents.
@@ -130,6 +146,14 @@ func (ps *Pages) Add(key string) *Page {
 	return p
 }
 
+// Remove drops a page. Only ever called for a market Kalshi no longer lists,
+// so the "pages are never created by a request" invariant is unaffected.
+func (ps *Pages) Remove(key string) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	delete(ps.m, key)
+}
+
 func (ps *Pages) Len() int {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
@@ -198,17 +222,29 @@ func NewRenderer(logger *slog.Logger, bus *Bus, pages *Pages, series []string) *
 	}
 }
 
-// Seed installs market descriptions and registers one page per resource. This
-// fixes the set of pages that exist for the life of the process: every URL this
-// server serves is known before it accepts a request.
-func (r *Renderer) Seed(info SeriesInfo, markets []Market) {
+// Seed installs market descriptions and registers a page per resource,
+// returning how many markets were new.
+//
+// The page set is still driven entirely by what Kalshi reports, never by a
+// request -- that is the invariant that keeps arbitrary URLs from allocating
+// cache entries. It is simply no longer fixed at startup, because a watchlist
+// that never changes goes stale within a day.
+func (r *Renderer) Seed(info SeriesInfo, markets []Market) int {
 	series := info.Ticker
+	added := 0
 
 	r.mu.Lock()
 	r.info[series] = info
 	for _, m := range markets {
+		if existing, ok := r.states[m.Ticker]; ok {
+			// Keep the quote we already have; only the description is refreshed.
+			existing.Market = m
+			r.states[m.Ticker] = existing
+			continue
+		}
 		r.states[m.Ticker] = State{Market: m, Series: series}
 		r.dirty[m.Ticker] = true
+		added++
 	}
 	r.mu.Unlock()
 
@@ -217,6 +253,35 @@ func (r *Renderer) Seed(info SeriesInfo, markets []Market) {
 	for _, m := range markets {
 		r.pages.Add(marketKey(m.Ticker))
 	}
+	return added
+}
+
+// Retire drops every market absent from keep, along with its page, book and
+// history. Returns how many went.
+//
+// Without this the process leaks: a daily series turns over completely every
+// day, so a long-running pod would accumulate pages, order books and price
+// history for every contract that ever expired.
+func (r *Renderer) Retire(keep map[string]bool) int {
+	r.mu.Lock()
+	var gone []string
+	for ticker := range r.states {
+		if !keep[ticker] {
+			gone = append(gone, ticker)
+		}
+	}
+	for _, ticker := range gone {
+		delete(r.states, ticker)
+		delete(r.dirty, ticker)
+		delete(r.books, ticker)
+		delete(r.history, ticker)
+	}
+	r.mu.Unlock()
+
+	for _, ticker := range gone {
+		r.pages.Remove(marketKey(ticker))
+	}
+	return len(gone)
 }
 
 // Run drains events and renders pages on two separate goroutines.
@@ -302,7 +367,6 @@ func (r *Renderer) apply(e Event) {
 func (r *Renderer) applyQuote(q Ticker) {
 	st := r.states[q.MarketTicker]
 	st.Ticker = q
-	st.Live = true
 	st.UpdatedAt = time.Now()
 	r.states[q.MarketTicker] = st
 

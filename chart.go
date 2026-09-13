@@ -60,7 +60,7 @@ func strikeOf(ticker string) (float64, bool) {
 func buildSeries(states []State) []chartSeries {
 	byExpiry := map[string][]point{}
 	for _, st := range states {
-		if !st.Live {
+		if !st.IsLive() {
 			continue
 		}
 		strike, ok := strikeOf(st.Market.Ticker)

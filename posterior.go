@@ -188,7 +188,7 @@ func (w *JobWriter) write(series string) error {
 
 	byClose := map[string][]State{}
 	for _, st := range states {
-		if !st.Live {
+		if !st.IsLive() {
 			continue
 		}
 		if _, ok := strikeOf(st.Market.Ticker); !ok {

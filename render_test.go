@@ -31,7 +31,6 @@ func fixture(n int) []State {
 				OpenInterest: "64336.00",
 			},
 			UpdatedAt: time.Now(),
-			Live:      true,
 		})
 	}
 	return states
@@ -199,5 +198,24 @@ func TestBookTrimsLevelsThatCannotExist(t *testing.T) {
 	}
 	if b.Trim(64, 88) {
 		t.Fatal("Trim is not idempotent")
+	}
+}
+
+// A health indicator that cannot go back to false is not one. A deployment
+// serving a month-old watchlist of settled contracts reported "479 markets, 479
+// live" for weeks because Live was set on the first quote and never cleared.
+func TestLiveGoesFalseWhenQuotesStop(t *testing.T) {
+	fresh := State{UpdatedAt: time.Now()}
+	if !fresh.IsLive() {
+		t.Error("a market quoting right now should be live")
+	}
+
+	stale := State{UpdatedAt: time.Now().Add(-liveWindow - time.Minute)}
+	if stale.IsLive() {
+		t.Error("a market that stopped quoting must not still read as live")
+	}
+
+	if (State{}).IsLive() {
+		t.Error("a market that has never quoted is not live")
 	}
 }

@@ -24,7 +24,8 @@
 
 ## Next
 
-- [ ] **The deployed site is a zombie.** Confirmed 2026-09-13: the pod is 27
+- [x] Dynamic watchlist refresh + a live indicator that can go false
+- [ ] ~~The deployed site is a zombie~~ — fixed in code, needs deploying. Confirmed 2026-09-13: the pod is 27
       days old, serving the watchlist it picked at boot. Every "Updated"
       timestamp is frozen at 21:00:01 — the moment those contracts settled,
       weeks ago — and a 15s stream push delivered 1 frame, the initial paint.
@@ -70,12 +71,7 @@
       tau, or a lower bound, before adding draws. A full ~190-strike ladder does
       converge cleanly (r̂ 1.000), so this bites hardest when liquidity is thin
 
-- [ ] Refresh the watchlist on a cadence. It is selected once at boot and never
-      updated, so daily contracts (KXBTCD, KXETHD, ...) expire and the app
-      freezes on a stale set — observed 2026-08-17: a 5-day-old pod was still
-      serving AUG11-AUG14 markets. Periodically re-query the busiest markets per
-      series, add pages for new expirations and retire settled ones, without
-      reopening the arbitrary-URL cache-growth hole that `Pages.Add` closed. A
+- [ ] ~~Refresh the watchlist on a cadence~~ — done. Historical note: a
       liveness probe that fails when the newest tracked expiration is in the past
       would also surface this instead of hiding it behind green "live" dots.
 

@@ -74,6 +74,11 @@ type config struct {
 	// How often to poll REST for settled markets. The listing holds roughly two
 	// days, so this only has to be frequent enough not to miss that window.
 	harvestEvery time.Duration
+
+	// How often to re-pick the watchlist. Daily and hourly contracts turn over
+	// completely within a day, so this is what keeps the dashboard and the
+	// archive pointed at markets that still exist.
+	refreshEvery time.Duration
 }
 
 func loadConfig() config {
@@ -102,6 +107,7 @@ func loadConfig() config {
 		analyticsMaxBytes: int64(envInt("ANALYTICS_SPOOL_MAX_MB", 256)) << 20,
 		analyticsFlush:    time.Duration(envInt("ANALYTICS_FLUSH_S", 30)) * time.Second,
 		harvestEvery:      time.Duration(envInt("HARVEST_INTERVAL_S", 3600)) * time.Second,
+		refreshEvery:      time.Duration(envInt("WATCHLIST_REFRESH_S", 900)) * time.Second,
 	}
 }
 
@@ -141,6 +147,8 @@ func run() error {
 	renderer := NewRenderer(logger, bus, pages, cfg.series)
 	app := &App{logger: logger, pages: pages, renderer: renderer, workerToken: cfg.workerToken}
 
+	watchlist := NewWatchlist()
+
 	// Load each series independently. One bad or retired series ticker should
 	// cost its own section, not the whole dashboard.
 	var tickers []string
@@ -172,6 +180,7 @@ func run() error {
 	if len(tickers) == 0 {
 		return errors.New("no series produced any open markets")
 	}
+	watchlist.set(tickers)
 	renderer.tick() // draw every page once so the first request is complete
 
 	go renderer.Run(ctx, cfg.frameInterval)
@@ -186,6 +195,11 @@ func run() error {
 		logger.Info("bayesian sidecar enabled", "workdir", cfg.workdir, "every", cfg.posteriorEvery)
 	}
 
+	// The watchlist is re-picked on a cadence. Without this the process serves
+	// whatever it chose at boot until someone restarts it, which for daily
+	// contracts means stale within a day and frozen within two.
+	var harvesterForRefresh *Harvester
+
 	// Analytics recording. A second bus consumer, off the render path.
 	if cfg.analyticsDir == "" {
 		logger.Info("analytics recording disabled (ANALYTICS_WORKDIR unset)")
@@ -196,6 +210,7 @@ func run() error {
 			return st.Series, ok
 		})
 		harvester := NewHarvester(client, spool, logger, cfg.series)
+		harvesterForRefresh = harvester
 		for series, markets := range watchlists {
 			harvester.RecordWatchlist(series, markets)
 		}
@@ -212,13 +227,18 @@ func run() error {
 			"flush", cfg.analyticsFlush)
 	}
 
+	refresher := NewRefresher(client, renderer, watchlist, harvesterForRefresh,
+		logger, cfg.series, cfg.maxMarkets)
+	go refresher.Run(ctx, cfg.refreshEvery)
+	logger.Info("watchlist refresh enabled", "every", cfg.refreshEvery)
+
 	// The ingest goroutine owns the Kalshi connection for the life of the
 	// process and reconnects on its own; it only returns when ctx is done. Its
 	// entire output is bus.Publish.
 	ingestDone := make(chan struct{})
 	go func() {
 		defer close(ingestDone)
-		if err := client.Stream(ctx, tickers, bus.Publish); err != nil {
+		if err := client.Stream(ctx, watchlist.Tickers, refresher.Reconnect(), bus.Publish); err != nil {
 			logger.Error("kalshi ingest stopped", "error", err)
 		}
 	}()

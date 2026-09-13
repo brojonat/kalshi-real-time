@@ -318,9 +318,17 @@ func (c *Client) MarketsPage(ctx context.Context, series, status, cursor string)
 }
 
 // Stream holds one WebSocket open and calls emit for every quote and order
-// book update on the given markets. It reconnects with backoff until ctx is
-// cancelled, so it only returns on shutdown.
-func (c *Client) Stream(ctx context.Context, tickers []string, emit func(Event)) error {
+// book update. It reconnects with backoff until ctx is cancelled, so it only
+// returns on shutdown.
+//
+// The market set is read through a function rather than passed once, because
+// the watchlist changes underneath: daily contracts expire and are replaced,
+// and a subscription fixed at startup goes stale within a day. Each reconnect
+// picks up whatever the watchlist currently holds.
+//
+// refresh, if non-nil, cuts the current connection early so a changed
+// watchlist takes effect without waiting for the resync timer.
+func (c *Client) Stream(ctx context.Context, tickers func() []string, refresh <-chan struct{}, emit func(Event)) error {
 	backoff := time.Second
 
 	for ctx.Err() == nil {
@@ -328,11 +336,24 @@ func (c *Client) Stream(ctx context.Context, tickers []string, emit func(Event))
 		// order book snapshots: books built from deltas drift, and a
 		// resubscribe replaces every one of them wholesale.
 		streamCtx, cancel := context.WithTimeout(ctx, resyncInterval)
-		err := c.streamOnce(streamCtx, tickers, emit)
+
+		// A watchlist change closes the socket the same way the timer does, so
+		// there is one reconnect path rather than two.
+		if refresh != nil {
+			go func() {
+				select {
+				case <-streamCtx.Done():
+				case <-refresh:
+					cancel()
+				}
+			}()
+		}
+
+		err := c.streamOnce(streamCtx, tickers(), emit)
 		cancel()
 
-		if ctx.Err() == nil && streamCtx.Err() == context.DeadlineExceeded {
-			c.logger.Info("cycling kalshi stream for fresh snapshots")
+		if ctx.Err() == nil && streamCtx.Err() != nil {
+			c.logger.Info("cycling kalshi stream", "reason", "resync or watchlist change")
 			backoff = time.Second
 			continue
 		}
