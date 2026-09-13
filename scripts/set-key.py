@@ -23,19 +23,29 @@ def main() -> int:
         return 1
     encoded = base64.b64encode(pem).decode()
 
-    # Without an explicit id, take whichever the env files already agree on --
-    # and refuse to guess when they disagree, because guessing wrong is a 401
-    # in production.
-    if key_id is None:
-        ids = {f: read_value(f, "KALSHI_KEY_ID") for f in ENV_FILES}
-        distinct = {v for v in ids.values() if v}
+    # An id and a key are one credential. Installing a new key while silently
+    # keeping the old id produces a 401 that reads like a bad key, so refuse
+    # rather than guess. ID=keep is the explicit way to say the id is unchanged.
+    ids = {f: read_value(f, "KALSHI_KEY_ID") for f in ENV_FILES}
+    distinct = {v for v in ids.values() if v}
+
+    if key_id == "keep":
         if len(distinct) > 1:
-            print("KALSHI_KEY_ID differs between env files:", file=sys.stderr)
+            print("ID=keep but the env files disagree:", file=sys.stderr)
             for f, v in ids.items():
                 print(f"  {f}: {(v or '(unset)')[:13]}...", file=sys.stderr)
-            print("pass ID=<key-id> to set both", file=sys.stderr)
             return 1
         key_id = distinct.pop() if distinct else None
+    elif key_id is None:
+        current = (distinct.pop() if len(distinct) == 1 else None)
+        print("refusing to install a key without its key id.", file=sys.stderr)
+        print(f"  current id: {(current or '(unset)')[:13]}...", file=sys.stderr)
+        print("  Kalshi issues a new id with every key, and pairing a new key", file=sys.stderr)
+        print("  with an old id fails as an unhelpful 401.", file=sys.stderr)
+        print("", file=sys.stderr)
+        print("  make set-key PEM=... ID=<new-key-id>   # normal rotation", file=sys.stderr)
+        print("  make set-key PEM=... ID=keep           # same id, re-encode only", file=sys.stderr)
+        return 1
 
     for f in ENV_FILES:
         p = pathlib.Path(f)

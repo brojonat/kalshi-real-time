@@ -432,6 +432,24 @@ one, write the needle to a file and use `grep -c -f needle.txt` so the value
 never appears in a command. And prefer not to run the check at all -- rotating
 is cheaper than proving a negative.
 
+## An id and its key are one credential; never install half
+
+**What happened.** A key rotation installed the new PEM but kept the old
+`KALSHI_KEY_ID`, because the helper only took `PEM=` and quietly reused whatever
+id the env files already had. Kalshi answered 401 with
+`"details":"NOT_FOUND"` -- which reads like a bad or revoked key, not a
+mismatched pair, so the obvious next move is to re-check the key that is
+actually fine.
+
+**Why it was surprising.** The helper existed specifically to make rotation
+mechanical, and it did the visible half correctly. Defaulting to the existing
+value looks like helpfulness; for a credential it is a silent misconfiguration.
+
+**How to avoid it.** Refuse. `set-key` now requires `ID=<key-id>` and offers
+`ID=keep` for the rare case where only the key material changed. A tool that
+guesses at one half of a credential will eventually guess wrong, and the error
+it produces will point somewhere else.
+
 ## Never log a connection string
 
 **What happened.** The sink logged its DuckLake catalog at startup to say what
