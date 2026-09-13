@@ -28,6 +28,7 @@ WORKDIR = Path(os.environ.get("ANALYTICS_WORKDIR", "/workdir/analytics"))
 CATALOG = os.environ.get("LAKE_CATALOG", "ducklake:analytics.ducklake")
 DATA_PATH = os.environ.get("LAKE_DATA_PATH", "./lake_data/")
 COMPACT_EVERY = int(os.environ.get("LAKE_COMPACT_EVERY_S", "3600"))
+REPORT_EVERY = int(os.environ.get("LAKE_REPORT_EVERY_S", "60"))
 
 # Partition by (day, series), never by ticker. Measured on 288k rows: by ticker
 # the same data took 9.3MB across 4800 files against 0.71MB across 96, because
@@ -73,6 +74,19 @@ PARTITIONS = {"quotes": "day, series", "coverage": "day",
 # would pile up duplicates that every downstream query then has to defend
 # against.
 MERGE_KEY = {"settlements": "ticker", "markets": "ticker"}
+
+# The timestamp column that says how fresh a table is.
+NEWEST_COL = {
+    "quotes": "observed_at", "coverage": "observed_at",
+    "settlements": "captured_at", "markets": "captured_at",
+}
+
+# Newest timestamp seen per table, noticed while loading rather than queried.
+# Asking the lake for max(observed_at) means scanning partitioned Parquet over
+# object storage -- measured at 13-20 seconds for four tables, against 500ms for
+# everything else combined. The batch is already open on local disk, so reading
+# its maximum costs nothing.
+NEWEST: dict[str, str] = {}
 
 
 def redact(dsn: str) -> str:
@@ -194,6 +208,25 @@ def load(db, path: Path, table: str) -> int:
         db.execute("ROLLBACK")
         raise
 
+    col = NEWEST_COL.get(table)
+    if col:
+        try:
+            newest = db.execute(f"SELECT max({col}) FROM {src}").fetchone()[0]
+            if newest is not None:
+                seen = NEWEST.get(table)
+                # These columns are UTC but DuckDB hands back naive datetimes,
+                # and a naive isoformat has no offset. The server decodes this
+                # file into a Go time.Time, which requires RFC3339 -- one
+                # offset-less timestamp fails the whole document, so the
+                # dashboard would show nothing at all.
+                if newest.tzinfo is None:
+                    newest = newest.replace(tzinfo=timezone.utc)
+                iso = newest.isoformat()
+                if seen is None or iso > seen:
+                    NEWEST[table] = iso
+        except duckdb.Error:
+            pass
+
     path.unlink(missing_ok=True)
     return n
 
@@ -240,6 +273,211 @@ def compact(db) -> None:
     log("compacted", seconds=round(time.perf_counter() - t0, 2))
 
 
+# DuckLake keeps its own bookkeeping in a catalog named for the attach alias.
+META = "__ducklake_metadata_lake"
+
+# A stretch longer than this between heartbeats counts as a gap, and only the
+# most recent handful are worth showing.
+GAP_SECONDS = 180
+GAP_LIMIT = 20
+
+
+def _inlined_counts(db) -> tuple[dict[int, int], dict[int, int]]:
+    """Rows DuckLake is holding in the catalog rather than in Parquet.
+
+    Small writes are inlined into the catalog database and only flushed to
+    object storage once enough accumulate. `coverage` is one row a minute, so it
+    had never flushed: it owned zero Parquet files and reporting only on files
+    left it missing from the dashboard entirely while it was ingesting fine.
+
+    There is one inlined table per (table, schema version), plus a parallel set
+    holding deletes against inlined rows. Counting them one query at a time cost
+    5 seconds for ten tiny tables -- the catalog is a managed Postgres across a
+    network, so the round trip dominates and the only thing worth optimising is
+    how many of them there are. Hence one UNION ALL.
+    """
+    data: dict[int, int] = {}
+    deletes: dict[int, int] = {}
+
+    parts = [
+        (tid, "data", name)
+        for tid, name, _ in db.execute(
+            f"SELECT * FROM {META}.ducklake_inlined_data_tables").fetchall()
+    ]
+    parts += [
+        (int(name.rsplit("_", 1)[1]), "delete", name)
+        for (name,) in db.execute(f"""
+            SELECT table_name FROM {META}.information_schema.tables
+            WHERE table_name LIKE 'ducklake_inlined_delete_%'""").fetchall()
+    ]
+    if not parts:
+        return data, deletes
+
+    union = " UNION ALL ".join(
+        f"SELECT {tid} AS table_id, '{kind}' AS kind, count(*) AS n FROM {META}.{name}"
+        for tid, kind, name in parts)
+    for tid, kind, n in db.execute(
+            f"SELECT table_id, kind, sum(n) FROM ({union}) GROUP BY 1, 2").fetchall():
+        target = data if kind == "data" else deletes
+        target[tid] = target.get(tid, 0) + int(n)
+
+    return data, deletes
+
+
+def _newest_from_stats(db) -> dict[str, str]:
+    """Newest timestamp per table, from DuckLake's per-file column statistics.
+
+    NEWEST only knows about batches this process loaded, so after a restart the
+    dimension tables -- which the harvester touches rarely -- report no
+    freshness at all. Column stats survive restarts and cost no scan. They do
+    not cover inlined rows, which is why both sources are used.
+    """
+    out: dict[str, str] = {}
+    try:
+        rows = db.execute(f"""
+            SELECT tb.table_name, max(s.max_value)
+            FROM {META}.ducklake_file_column_stats s
+            JOIN {META}.ducklake_table tb USING (table_id)
+            JOIN {META}.ducklake_column c
+              ON c.table_id = s.table_id AND c.column_id = s.column_id
+            WHERE c.end_snapshot IS NULL
+              AND c.column_name IN ('observed_at', 'captured_at')
+            GROUP BY 1""").fetchall()
+    except duckdb.Error as e:
+        log("column stats unavailable", level="ERROR", error=str(e))
+        return out
+
+    for name, value in rows:
+        if not value:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(value))
+        except ValueError:
+            continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        out[name] = ts.isoformat()
+    return out
+
+
+def lake_stats(db, last_compact: float | None) -> dict:
+    """Describe the archive well enough to tell working from stopped.
+
+    The server cannot do this -- it holds no lake credentials by design -- so
+    the side that can query reports, and the server renders.
+
+    Everything here comes from catalog metadata rather than from the data.
+    Counting rows and finding the newest timestamp by scanning cost 13-20
+    seconds against object storage, which on a 60-second cadence is a large
+    fraction of the sink's life spent describing itself instead of ingesting.
+    The same numbers come out of metadata in well under a second.
+    """
+    started = time.perf_counter()
+    inlined, inlined_deletes = _inlined_counts(db)
+    from_stats = _newest_from_stats(db)
+
+    # A row count has four parts, and three of them are easy to forget:
+    # live Parquet rows, minus rows a delete file has retired, plus rows still
+    # inlined in the catalog, minus deletes against those. MERGE does not
+    # rewrite files -- it writes delete files -- so record_count alone reported
+    # `markets` at 63037 rows when the table held 20393.
+    rows = db.execute(f"""
+        SELECT t.table_id, t.table_name,
+               coalesce(d.files, 0), coalesce(d.records, 0),
+               coalesce(d.bytes, 0), coalesce(d.partitions, 0),
+               coalesce(x.deleted, 0)
+        FROM {META}.ducklake_table t
+        LEFT JOIN (SELECT table_id,
+                          count(*)                     AS files,
+                          sum(record_count)            AS records,
+                          sum(file_size_bytes)         AS bytes,
+                          count(DISTINCT partition_id) AS partitions
+                   FROM {META}.ducklake_data_file
+                   WHERE end_snapshot IS NULL GROUP BY 1) d USING (table_id)
+        LEFT JOIN (SELECT table_id, sum(delete_count) AS deleted
+                   FROM {META}.ducklake_delete_file
+                   WHERE end_snapshot IS NULL GROUP BY 1) x USING (table_id)
+        WHERE t.end_snapshot IS NULL""").fetchall()
+
+    snapshots = db.execute(
+        f"SELECT count(*) FROM {META}.ducklake_snapshot").fetchone()[0]
+
+    tables = [
+        {
+            "name": name,
+            "rows": int(records) - int(deleted)
+                    + inlined.get(tid, 0) - inlined_deletes.get(tid, 0),
+            "files": int(files),
+            "bytes": int(n_bytes),
+            "partitions": int(parts),
+            "inlined": inlined.get(tid, 0),
+            "newest": max(filter(None, (NEWEST.get(name), from_stats.get(name))),
+                          default=None),
+        }
+        for tid, name, files, records, n_bytes, parts, deleted in rows
+        if not name.startswith("_")
+    ]
+    tables.sort(key=lambda t: -t["rows"])
+
+    # The one read worth paying for. coverage is a heartbeat a minute, so a
+    # hole in it is the difference between a quiet market and a collector that
+    # was not running -- which nothing else here can distinguish.
+    #
+    # Differenced here rather than with a SQL window function, because on this
+    # table every way of narrowing the query made it slower: a `WHERE
+    # observed_at > now() - INTERVAL 2 DAY` filter and an `ORDER BY ... LIMIT`
+    # both took 3.6s against 1.0s for reading the column outright. The rows are
+    # inlined in the catalog and the planner does no better than we do.
+    gaps = []
+    try:
+        beats = sorted(
+            r[0] for r in db.execute(
+                "SELECT observed_at FROM lake.coverage").fetchall() if r[0])
+        gaps = [
+            {"from": a.isoformat(), "to": b.isoformat(),
+             "seconds": (b - a).total_seconds()}
+            for a, b in zip(beats, beats[1:])
+            if (b - a).total_seconds() > GAP_SECONDS
+        ][-GAP_LIMIT:][::-1]
+    except duckdb.Error as e:
+        log("coverage gap query failed", level="ERROR", error=str(e))
+
+    return {
+        "reported_at": datetime.now(timezone.utc).isoformat(),
+        "catalog": redact(CATALOG),
+        "data_path": DATA_PATH,
+        "snapshots": snapshots,
+        "last_compact": (datetime.fromtimestamp(last_compact, timezone.utc).isoformat()
+                         if last_compact else None),
+        "query_ms": int((time.perf_counter() - started) * 1000),
+        "tables": tables,
+        "coverage_gaps": gaps,
+    }
+
+
+def report(stats: dict) -> None:
+    """Leave the report in the shared workdir for the server to read.
+
+    A file rather than a POST. The workdir is already the entire interface
+    between these two containers, and the alternative meant giving a component
+    whose contract is "read files, write to the lake" an HTTP client, a shared
+    token and an authenticated endpoint -- to move a handful of numbers between
+    two processes in the same pod.
+
+    Write then rename, because the reader polls and a half-written file would
+    parse as corrupt.
+    """
+    path = WORKDIR / "lake-stats.json"
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(stats))
+        tmp.replace(path)
+        log("lake stats written", tables=len(stats.get("tables", [])),
+            query_ms=stats.get("query_ms"), gaps=len(stats.get("coverage_gaps", [])))
+    except OSError as exc:
+        log("could not write lake stats", error=str(exc))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--once", action="store_true", help="drain what is present, then exit")
@@ -250,17 +488,26 @@ def main() -> int:
     db = connect()
     log("sink started", workdir=str(WORKDIR), catalog=redact(CATALOG), data_path=DATA_PATH)
 
+    last_compact_at: float | None = None
+
     if args.once:
         drain(db)
         compact(db)
+        last_compact_at = time.time()
+        report(lake_stats(db, last_compact_at))
         return 0
 
     last_compact = time.monotonic()
+    last_report = 0.0
     while True:
         drain(db)
         if time.monotonic() - last_compact > COMPACT_EVERY:
             compact(db)
             last_compact = time.monotonic()
+            last_compact_at = time.time()
+        if time.monotonic() - last_report > REPORT_EVERY:
+            report(lake_stats(db, last_compact_at))
+            last_report = time.monotonic()
         time.sleep(args.interval)
 
 

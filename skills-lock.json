@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "skills": {
+    "add-molab-badge": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/add-molab-badge/SKILL.md",
+      "computedHash": "a77dbd15988d3a2c167139e7c9871e48ec866c3b9556631a2bd74d0fc5b6747c"
+    },
+    "anywidget-generator": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/anywidget/SKILL.md",
+      "computedHash": "93a512dc9870809902459881640b041afe5fe460774e9b49a212d8d799922ab5"
+    },
+    "auto-paper-demo": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/auto-paper-demo/SKILL.md",
+      "computedHash": "edba11eee233e8e7433a8d0b38798b1da0785eb8363028c1ab28f2c95f026ec8"
+    },
+    "datastar": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/datastar/SKILL.md",
+      "computedHash": "a1838c986bdc58189f7e7dd778dca68e44ffb0ba6bca743b2d072577d0e626c6"
+    },
+    "fastapi-service": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/fastapi-service/SKILL.md",
+      "computedHash": "fee05bf29b380e51f0ced4e0093af76008349925715a4bc81d02d03eb581dbf9"
+    },
+    "honker": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/honker/SKILL.md",
+      "computedHash": "6532846ef558b8224068fe7fda7752ecd27596789533d3eacea42645240e8691"
+    },
+    "implement-paper": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/implement-paper/SKILL.md",
+      "computedHash": "c596221b1fac6a5821fb7c62695cde55a93934f9ccde2061853e07796f3c5a6a"
+    },
+    "implement-paper-auto": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/implement-paper-auto/SKILL.md",
+      "computedHash": "3f3ae9e5a28af6ea9d63dbded9b6677caebfd600d6a07fecdd845b9403b7a74e"
+    },
+    "jupyter-to-marimo": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/jupyter-to-marimo/SKILL.md",
+      "computedHash": "b137ebc02fe012aea935d8367749eb1bfca5ec79450336ca6c01996184ea0c2c"
+    },
+    "k8s-deployment": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/k8s-deployment/SKILL.md",
+      "computedHash": "4932f333bf6c80b56ed8765719906aefa0bf842c77ae3f8c115e2550b874c39b"
+    },
+    "litestream-k8s": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/litestream-k8s/SKILL.md",
+      "computedHash": "44d5a29261cd7fe873ccc6437b71be126939a5effed3923ef8a2ab91ebb161d0"
+    },
+    "marimo-batch": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/marimo-batch/SKILL.md",
+      "computedHash": "8af0436514aac6a0317733cb0897adc08026a22e82c5beb1ed92eb4bba7e5f4f"
+    },
+    "marimo-notebook": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/marimo-notebook/SKILL.md",
+      "computedHash": "d843af038a49245369d9a91b8dda531a0d58882bc06623604b673cb144588edd"
+    },
+    "marimo-notebooks": {
+      "source": "pymc-labs/agent-skills",
+      "sourceType": "github",
+      "skillPath": "skills/marimo-notebooks/SKILL.md",
+      "computedHash": "4ceb410cd855bc3bbb22d026bb4e657f16e6d262a753afe72abe99acf62ebe38"
+    },
+    "marimo-pair": {
+      "source": "marimo-team/marimo-pair",
+      "sourceType": "github",
+      "skillPath": "skills/marimo-pair/SKILL.md",
+      "computedHash": "adf8fdf900c2353a44a85689852531421f09c27e466d6dc2996a4fef83f829df"
+    },
+    "parquet-analysis": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/parquet-analysis/SKILL.md",
+      "computedHash": "6c5f5b7029b48a05acea30b1e0b088429e6bbd14d4fb11774a61c10cf18da185"
+    },
+    "pymc-modeling": {
+      "source": "pymc-labs/agent-skills",
+      "sourceType": "github",
+      "skillPath": "skills/pymc-modeling/SKILL.md",
+      "computedHash": "1931733d6209239317ae974bc9e74e0596d03f8842f51613b36f8cf3471a6cfa"
+    },
+    "python-cli": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/python-cli/SKILL.md",
+      "computedHash": "7f37b04e607c9802288ee450e07aa5a17db5638c37691e20f5eb2d853d800269"
+    },
+    "retro-marimo-pair": {
+      "source": "marimo-team/marimo-pair",
+      "sourceType": "github",
+      "skillPath": "skills/retro-marimo-pair/SKILL.md",
+      "computedHash": "1f89f0999518297d5a0928528c87fc082da9645cac554b0101049042ec661d7b"
+    },
+    "skill-name": {
+      "source": "pymc-labs/agent-skills",
+      "sourceType": "github",
+      "skillPath": "template/SKILL.md",
+      "computedHash": "a0d0fd33065adce8f4179af05aad77a293548254f446a2a0d4c460c3f1d1cf0b"
+    },
+    "sqlite": {
+      "source": "brojonat/llmsrules",
+      "sourceType": "github",
+      "skillPath": "skills/sqlite/SKILL.md",
+      "computedHash": "092f78a7808cc25095ef4ff4cf812bc4aa203bdc49a8fef0330d0e2ed9b61011"
+    },
+    "streamlit-to-marimo": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/streamlit-to-marimo/SKILL.md",
+      "computedHash": "a8458d1f0bb8761860793a9252d97972b348c680af2672f625f3250d8805b646"
+    },
+    "wasm-compatibility": {
+      "source": "marimo-team/skills",
+      "sourceType": "github",
+      "skillPath": "skills/wasm-compatibility/SKILL.md",
+      "computedHash": "8e195f9fa3248782c59fa834fef9a00cb1eba6cec7e3700ecfc3957d12147bbf"
+    }
+  }
+}

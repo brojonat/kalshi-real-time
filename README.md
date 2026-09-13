@@ -132,6 +132,7 @@ would be paid on every run of a Job.
 | `GET /`                        | Every tracked series, ranked            |
 | `GET /series/{series}`         | One series: chart + busiest markets     |
 | `GET /markets/{ticker}`        | One market: odds history + order book   |
+| `GET /lake`                    | Archive state: rows, freshness, gaps    |
 | `GET /{...}/stream`            | The one long-lived read for that page   |
 | `POST /api/posterior`          | Worker results in (token required)      |
 | `GET /healthz`                 | Liveness                                |
@@ -204,8 +205,9 @@ subscribe. Run it first when something looks broken.
 
 ## Files
 
-Storing market history for model training is designed but not built:
-[`ANALYTICS.md`](ANALYTICS.md).
+The observation archive — what it records and why it records that rather than
+Kalshi's candles — is [`ANALYTICS.md`](ANALYTICS.md). Its live state is at
+`/lake`.
 
 Measured figures — render costs, compression ratios, CPU, order book drift,
 sampling times — live in [`BENCHMARKS.md`](BENCHMARKS.md), with the command to
@@ -215,7 +217,15 @@ reproduce each.
 `bus.go` event fan-out · `pages.go` page cache and renderer ·
 `book.go` order book · `chart.go` series charts ·
 `charts_detail.go` book and history plots · `web.go` templates and handlers ·
-`render_test.go` benchmarks and regression tests.
+`analytics.go` observation recorder · `spool.go` bounded NDJSON spool ·
+`harvest.go` settlements harvest · `lakestats.go` the sink's report ·
+`lakeview.go` the archive page · `render_test.go` benchmarks and regression
+tests.
+
+The sink reports on the lake by writing `lake-stats.json` into the workdir the
+two containers share; the server watches the file. The server holds the Kalshi
+key and no lake credentials, the sink holds lake credentials and no Kalshi key,
+and neither needs an HTTP client to reach the other.
 
 The chart is the implied CDF: each strike's mid price is the market's
 probability that Bitcoin settles at or above it, so the curve is the market's

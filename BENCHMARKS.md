@@ -256,7 +256,54 @@ difference, so JSON decoding is not the constraint — the asyncio/TLS path is.
 Recorded because it answers "could this be Python instead of Go" with a number
 rather than a preference.
 
-## 8. Connectivity
+## 8. Lake statistics
+
+What the `/lake` dashboard costs the sink, per reporting cycle. The catalog is
+PlanetScale Postgres in `us-east-5`; the data is R2.
+
+| Approach | Time | Correct? |
+| --- | ---: | :--: |
+| `count(*)` + `max(ts)` per table, scanning Parquet | 13,483–20,092 ms | yes |
+| Metadata, `sum(record_count)` only | 2,133 ms | **no** |
+| Metadata, all four terms, one query per inlined table | 8,370 ms | yes |
+| **Metadata, inlined counts folded into one statement** | **5,209 ms** | yes |
+
+The middle row is the cautionary one: it was four times faster and silently
+wrong, reporting `markets` at 63,037 rows against an actual 20,393, because
+`MERGE INTO` writes delete files rather than rewriting data files. It also
+reported `coverage` as not existing — one heartbeat a minute never accumulates
+enough to flush out of the catalog's inlined storage.
+
+Breakdown of the remaining 5.2s:
+
+| Step | Time |
+| --- | ---: |
+| Inlined row counts (9 tables, one `UNION ALL`) | 1,092 ms |
+| Read `coverage`, difference it in Python | 1,024 ms |
+| `max` per column from `ducklake_file_column_stats` | 881 ms |
+| Files, bytes, partitions, delete counts | 590 ms |
+| Snapshot count | 218 ms |
+
+Almost none of this is work — it is five round trips to a managed Postgres.
+Counting those same nine inlined tables one statement at a time took **5,008 ms**
+against 1,092 ms folded together.
+
+Two filters that made things *slower*, against 1,024 ms for reading the column
+outright:
+
+| Query on `lake.coverage` (88 rows) | Time |
+| --- | ---: |
+| `SELECT observed_at` | 1,024 ms |
+| `... WHERE observed_at > now() - INTERVAL 2 DAY` | 3,601 ms |
+| `... ORDER BY observed_at DESC LIMIT 2880` | 3,641 ms |
+
+```bash
+docker logs kalshi-sink 2>&1 | grep 'lake stats written'   # query_ms per cycle
+```
+
+---
+
+## 9. Connectivity
 
 ```bash
 make smoke
@@ -280,7 +327,7 @@ credentials. REST market reads work unauthenticated; the WebSocket does not.
 ```bash
 make test                    # correctness
 go test -bench=. -benchtime=3s -count=3 -run=XXX ./...   # §1
-make smoke                   # §8
+make smoke                   # §9
 make run                     # then §2 and §4 against localhost:8080
 PPROF_ADDR=localhost:6060 make run                       # §4 profile
 ```

@@ -508,3 +508,71 @@ gzip middleware is what usually triggers this.
 
 `http.Server.WriteTimeout` severs streams mid-flight — the connection dies
 after the timeout regardless of activity. Set `ReadHeaderTimeout` instead.
+
+## Counting rows in DuckLake from metadata takes four terms, not one
+
+**What happened.** The lake dashboard asked `count(*)` per table and took
+13-20 seconds, because that scans partitioned Parquet across object storage.
+The metadata has the answer, so the query moved to
+`sum(record_count)` over `ducklake_data_file` — which reported `markets` at
+63,037 rows when the table held 20,393.
+
+**Why it is surprising.** `MERGE INTO` does not rewrite data files. It writes
+*delete files* alongside them, so the live Parquet still physically contains
+superseded rows and `record_count` counts them. Separately, DuckLake *inlines*
+small writes into the catalog database and only flushes to Parquet once enough
+accumulate — so `coverage`, at one heartbeat a minute, had **zero** data files
+despite ingesting correctly, and vanished from the dashboard entirely.
+
+**How to avoid it.** A row count is four terms:
+
+```
+sum(ducklake_data_file.record_count)      where end_snapshot is null
+  - sum(ducklake_delete_file.delete_count) where end_snapshot is null
+  + rows in ducklake_inlined_data_<table>_<schema_version>
+  - rows in ducklake_inlined_delete_<table>
+```
+
+Verified against `count(*)` inside one transaction: all four tables match
+exactly. The `end_snapshot IS NULL` filter is what selects the live version;
+without it you count history. Note the metadata lives in a *separate* attached
+catalog named for the alias — `__ducklake_metadata_lake`, not `lake` — and
+`ducklake_file_column_stats` will give you `max(timestamp)` per table without a
+scan, which is how freshness is reported without paying for one.
+
+## An `except duckdb.Error` around a wrong table name reports zeros forever
+
+The files/bytes query referenced `lake.ducklake_data_file`, which does not
+exist. It raised, the handler caught it, and the dashboard reported every table
+as having zero files and zero bytes — for days — while looking entirely
+healthy. A swallowed exception around a *query* hides typos in the query, not
+just transient failures. Catch and **log**, or do not catch.
+
+## On a remote catalog, the round trip is the query cost
+
+Counting nine tiny inlined tables took **5,008ms** — about 500ms each, all of
+it network latency to a managed Postgres. Folded into one `UNION ALL`, the same
+counts took **1,092ms**. When the catalog is remote, optimise the *number* of
+statements, not the work inside them.
+
+Related, and backwards from the usual advice: narrowing the coverage query made
+it slower. Reading the column outright took 1,024ms, while
+`WHERE observed_at > now() - INTERVAL 2 DAY` took 3,601ms and
+`ORDER BY observed_at DESC LIMIT 2880` took 3,641ms. The rows are inlined in
+the catalog and the planner does no better than differencing them in Python.
+Measure before adding a filter "for performance".
+
+## A naive Python timestamp fails an entire Go document
+
+**What happened.** The sink writes `lake-stats.json`; the server decodes it
+into a struct with `time.Time` fields. DuckDB returns naive datetimes, and
+`datetime.isoformat()` on a naive value emits no UTC offset.
+
+**Why it is surprising.** Go's `time.Time` requires RFC3339. One offset-less
+timestamp fails `json.Unmarshal` for the *whole document*, so the dashboard
+showed "the sink has not reported yet" rather than one blank column — a
+formatting detail presenting as a total outage.
+
+**How to avoid it.** Stamp `tzinfo=timezone.utc` before `isoformat()` on
+anything crossing a language boundary. `TestSinkReportDecodes` pins the
+contract, since nothing type-checks a file passed between two containers.

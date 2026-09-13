@@ -32,6 +32,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,6 +44,10 @@ type App struct {
 	pages       *Pages
 	renderer    *Renderer
 	workerToken string
+
+	// lake is the sink's report; spool is this side's half of the picture.
+	lake  *LakeState
+	spool *Spool
 }
 
 // defaultSeries is a spread of the exchange's busiest markets, picked by
@@ -145,7 +150,8 @@ func run() error {
 	bus := NewBus()
 	pages := NewPages()
 	renderer := NewRenderer(logger, bus, pages, cfg.series)
-	app := &App{logger: logger, pages: pages, renderer: renderer, workerToken: cfg.workerToken}
+	app := &App{logger: logger, pages: pages, renderer: renderer,
+		workerToken: cfg.workerToken, lake: renderer.lake}
 
 	watchlist := NewWatchlist()
 
@@ -205,6 +211,7 @@ func run() error {
 		logger.Info("analytics recording disabled (ANALYTICS_WORKDIR unset)")
 	} else {
 		spool := NewSpool(cfg.analyticsDir, cfg.analyticsMaxBytes, logger)
+		app.spool, renderer.spool = spool, spool
 		recorder := NewRecorder(spool, logger, func(ticker string) (string, bool) {
 			st, ok := renderer.state(ticker)
 			return st.Series, ok
@@ -214,6 +221,12 @@ func run() error {
 		for series, markets := range watchlists {
 			harvester.RecordWatchlist(series, markets)
 		}
+
+		// The sink leaves its report in the shared workdir; pick it up when it
+		// changes. No endpoint, no token, no network between the containers.
+		go renderer.lake.WatchFile(ctx,
+			filepath.Join(cfg.analyticsDir, "lake-stats.json"), 5*time.Second,
+			func() { renderer.MarkDirty(lakeKey) })
 
 		go spool.Run(ctx, cfg.analyticsFlush)
 		go recorder.Run(ctx, bus)

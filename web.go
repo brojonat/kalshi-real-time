@@ -50,6 +50,24 @@ var tmpl = template.Must(template.New("layout").Parse(`
   .pt, .lvl { transition: cx .12s linear, cy .12s linear, width .12s linear,
               height .12s linear, y .12s linear; }
   @media (prefers-reduced-motion: reduce) { .pt, .lvl { transition: none; } }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+           gap: .75rem; margin-top: 1rem; }
+  .tile { border: 1px solid #8883; border-radius: .5rem; padding: .7rem .8rem; }
+  .tile .label { color: #888; font-size: .68rem; text-transform: uppercase; letter-spacing: .03em; }
+  .tile .value { font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
+  .tile .note { color: #888; font-size: .72rem; margin-top: .15rem; }
+  .tile.warning { border-color: #f59e0b88; }
+  .tile.critical { border-color: #ef444488; }
+  .tile.critical .value { color: #ef4444; }
+  .tile.warning .value { color: #f59e0b; }
+  .spark { margin-top: .35rem; width: 100%; height: 36px; }
+  .meter { margin-top: .6rem; }
+  .meter .row { display: flex; justify-content: space-between; font-size: .8rem; }
+  .track { height: .4rem; background: #8882; border-radius: .2rem; margin-top: .2rem; overflow: hidden; }
+  .fill { height: 100%; background: #22c55e; }
+  .fill.warning { background: #f59e0b; }
+  .fill.critical { background: #ef4444; }
+  td.stale, .stale { color: #ef4444; }
   nav { font-size: .8rem; color: #888; margin-bottom: 1rem; }
   footer { margin-top: 2rem; color: #888; font-size: .8rem; }
 </style>
@@ -62,6 +80,7 @@ var tmpl = template.Must(template.New("layout").Parse(`
 
 {{define "index"}}<main id="index">
 <h1>Kalshi live</h1>
+<div class="sub"><a href="/lake">archive &rarr;</a></div>
 <div class="sub">{{.TotalMarkets}} markets tracked &middot; {{.TotalLive}} live &middot; {{.Volume}} traded</div>
 <table>
 <thead><tr>
@@ -76,6 +95,66 @@ var tmpl = template.Must(template.New("layout").Parse(`
 {{else}}<tr><td colspan="7"><em>waiting for the first quote&hellip;</em></td></tr>
 {{end}}</tbody>
 </table>
+</main>{{end}}
+
+{{define "lake"}}<main id="lake">
+<h1>Archive</h1>
+{{if not .Have}}
+<div class="sub">The sink has not reported yet. It writes its first report once
+it has loaded a batch; if this persists, it is not running or cannot reach the lake.</div>
+{{else}}
+<div class="sub">
+  {{if .Reporting}}reported {{.ReportAge}} ago at {{.ReportedAt}}
+  {{else}}<span class="stale">last report {{.ReportAge}} ago — the sink has stopped reporting, so everything below is a photograph of the past</span>{{end}}
+  &middot; queried in {{.QueryMs}}ms
+</div>
+
+<section class="tiles" aria-label="archive state">
+{{range .Tiles}}<article class="tile {{.Level}}">
+  <div class="label">{{.Label}}</div>
+  <div class="value">{{.ValueText}}<span class="unit">{{.Unit}}</span></div>
+  <div class="note">{{.Note}}</div>
+  {{.Spark}}
+</article>
+{{end}}
+</section>
+
+<h2>Spool &mdash; what has not reached the lake yet</h2>
+{{range .Meters}}<div class="meter">
+  <div class="row"><span>{{.Label}}</span><span class="sub">{{.Text}}</span></div>
+  <div class="track" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Pct}}" aria-label="{{.Label}}"><div class="fill {{.Level}}" style="width:{{.Pct}}%"></div></div>
+</div>
+{{end}}
+<div class="sub">{{.SpoolNote}}</div>
+
+<h2>Tables</h2>
+<table>
+<thead><tr><th>Table</th><th>Rows</th><th>Newest</th><th>Age</th><th>Files</th><th>Size</th><th>Partitions</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr>
+  <td>{{.Name}}</td><td>{{.Rows}}</td><td>{{.Newest}}</td>
+  <td{{if .Stale}} class="stale"{{end}}>{{.Age}}</td>
+  <td>{{.Files}}</td><td>{{.Bytes}}</td><td>{{.Partitions}}</td>
+</tr>
+{{end}}</tbody>
+</table>
+{{if .InlinedNote}}<div class="sub">Tables marked <em>inlined</em> hold their rows in the
+catalog database rather than in Parquet. DuckLake buffers small writes there and flushes
+them once enough accumulate, so a low-rate table can carry real data while owning no
+files.</div>{{end}}
+
+<h2>Coverage gaps &mdash; when nothing was watching</h2>
+{{if .Gaps}}
+<table>
+<thead><tr><th>From</th><th>For</th></tr></thead>
+<tbody>{{range .Gaps}}<tr><td>{{.From}}</td><td>{{.For}}</td></tr>{{end}}</tbody>
+</table>
+<div class="sub">A gap is not missing data so much as data that was never
+observed. Recorded so a model can tell a quiet market from a dead collector.</div>
+{{else}}<div class="sub">None recorded. The collector has been watching continuously.</div>{{end}}
+
+<div class="sub" style="margin-top:1.5rem">catalog {{.Catalog}}<br>data {{.DataPath}}</div>
+{{end}}
 </main>{{end}}
 
 {{define "series"}}<main id="series">
@@ -461,6 +540,12 @@ func (a *App) handleIndex() http.Handler {
 	})
 }
 
+func (a *App) handleLake() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.servePage(w, r, lakeKey, "Archive", `<a href="/">&larr; all series</a>`)
+	})
+}
+
 func (a *App) handleSeries() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("series")
@@ -581,6 +666,9 @@ func routes(a *App) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /{$}", a.handleIndex())
 	mux.Handle("GET /stream", a.handleStream(func(*http.Request) string { return indexKey }))
+
+	mux.Handle("GET /lake", a.handleLake())
+	mux.Handle("GET /lake/stream", a.handleStream(func(*http.Request) string { return lakeKey }))
 
 	mux.Handle("GET /series/{series}", a.handleSeries())
 	mux.Handle("GET /series/{series}/stream",

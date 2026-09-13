@@ -25,8 +25,15 @@ Nothing here can be backfilled, so every day it is not running is lost.
 
 ## Dashboard
 
-- [ ] **A page showing the state of the lake** — table sizes, freshness, ingest
-      rate, spool depth, coverage gaps, last compaction
+- [x] **A page showing the state of the lake** — `/lake`, fed by a report the
+  sink writes into the shared workdir. Row counts, freshness, files, spool
+  pressure and coverage gaps.
+- [ ] **Compact more often, or on a file-count trigger.** `quotes` reached 1.3k
+  Parquet files for 95k rows between compactions; the small-file count is the
+  thing the dashboard now makes visible.
+- [ ] **Cut the lake report below a second.** It is 5.2s, down from 13-20s, and
+  what remains is ~5 round trips to a managed Postgres catalog rather than any
+  real work.
 - [ ] Decide the posterior UI. The residual chart is the useful view; the CDF
       band is real but invisible at 1.4¢ on a 0–100¢ axis. Candidates: largest
       edges in the market table, or on the market page

@@ -106,6 +106,12 @@ All notable changes to this project are documented here. The format follows
   settled market stays in Kalshi's listing for about two days and would
   otherwise be recorded repeatedly.
 
+- Archive dashboard at `/lake`. Row counts, freshness, file and byte totals,
+  spool pressure and coverage gaps, on the same SSE stream as every other page.
+  The server holds no lake credentials by design, so the sink writes a report
+  into the volume the two containers already share and the server watches the
+  file — no endpoint, no token, and no HTTP client in the sink.
+
 ### Changed
 
 - Replace the embedded NATS broker and per-connection KV watchers with a plain
@@ -175,11 +181,31 @@ All notable changes to this project are documented here. The format follows
 
 - The "state lives on the server" footer.
 
+- Read lake statistics from catalog metadata rather than by scanning. `count(*)`
+  and `max(ts)` over partitioned Parquet on object storage took 13-20 seconds
+  every reporting cycle; the same figures come from the metadata tables in 5.2s,
+  most of which is round-trip latency to the catalog rather than work.
+
 ### Security
 
 - Redact credentials from the sink's startup log. It printed its DuckLake
   catalog verbatim, which for a Postgres catalog is a libpq string containing a
   live password. The exposed role password was rotated.
+
+- Count rows as `record_count - delete_count + inlined - inlined_deletes`.
+  `MERGE INTO` writes delete files rather than rewriting data files, so live
+  Parquet still contains superseded rows: `markets` was reported at 63,037 rows
+  when it held 20,393. Rows DuckLake has inlined into the catalog are now
+  counted too — `coverage` writes one heartbeat a minute, had never flushed to
+  Parquet, and so was missing from the report entirely while ingesting fine.
+- Stop swallowing errors from the statistics query. It referenced a metadata
+  table that does not exist (the metadata is in `__ducklake_metadata_lake`, not
+  in `lake`), the exception was caught, and every table reported zero files and
+  zero bytes while looking healthy.
+- Stamp UTC on timestamps the sink reports. DuckDB returns naive datetimes and
+  Python emits them without an offset, which is not RFC3339 — so decoding the
+  report failed wholesale and the dashboard claimed the sink had never run.
+  `TestSinkReportDecodes` pins the format.
 
 - `.gitignore` covers `*.pem` and `.env*`; the API private key is stored mode
   600 outside version control and is not present in the container image.

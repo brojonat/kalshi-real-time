@@ -19,3 +19,9 @@ workdir/
 *.txt.pem
 .genichro*
 .genichiro*
+
+# Installed skills. The lockfile is committed; `npx skills experimental_install`
+# restores these from it.
+.agents/skills/
+.claude/skills/
+.pi/skills/

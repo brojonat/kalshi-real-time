@@ -5,7 +5,7 @@
 FROM python:3.12-slim
 
 RUN pip install --no-cache-dir --only-binary=:all: "duckdb~=1.1" \
-    && python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake'); print('duckdb ok')"
+&& python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake'); print('duckdb ok')"
 
 WORKDIR /app
 COPY load.py .

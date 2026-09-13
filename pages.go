@@ -161,6 +161,7 @@ func (ps *Pages) Len() int {
 }
 
 const indexKey = "/"
+const lakeKey = "/lake"
 
 func marketKey(ticker string) string { return "/markets/" + ticker }
 func seriesKey(series string) string { return "/series/" + series }
@@ -190,6 +191,14 @@ type Renderer struct {
 	// how a fit arriving between quotes still repaints its page.
 	posteriors  *Posteriors
 	dirtySeries map[string]bool
+	dirtyPages  map[string]bool
+
+	// lake is the sink's latest report, rendered on /lake. Nil until the sink
+	// posts one; the page says so rather than showing zeros. spool is the half
+	// of that page only this process can see -- the sink cannot report on a
+	// spool it is failing to drain.
+	lake  *LakeState
+	spool *Spool
 
 	// trimmed counts how often a book had to be pruned against the ticker.
 	// Nonzero is expected; growing fast means the feed is unhealthy.
@@ -219,6 +228,8 @@ func NewRenderer(logger *slog.Logger, bus *Bus, pages *Pages, series []string) *
 		history:     make(map[string][]Sample),
 		posteriors:  NewPosteriors(),
 		dirtySeries: make(map[string]bool),
+		dirtyPages:  make(map[string]bool),
+		lake:        NewLakeState(),
 	}
 }
 
@@ -249,6 +260,7 @@ func (r *Renderer) Seed(info SeriesInfo, markets []Market) int {
 	r.mu.Unlock()
 
 	r.pages.Add(indexKey)
+	r.pages.Add(lakeKey)
 	r.pages.Add(seriesKey(series))
 	for _, m := range markets {
 		r.pages.Add(marketKey(m.Ticker))
@@ -425,6 +437,14 @@ func (r *Renderer) snapshot(ticker string) (marketSnapshot, bool) {
 	return snap, true
 }
 
+// MarkDirty schedules one page for the next render. Used by things that change
+// a page without a market moving -- a lake report, for instance.
+func (r *Renderer) MarkDirty(key string) {
+	r.mu.Lock()
+	r.dirtyPages[key] = true
+	r.mu.Unlock()
+}
+
 // PutPosterior stores a fit and schedules its series page for a repaint.
 func (r *Renderer) PutPosterior(p *Posterior) {
 	r.posteriors.Put(p)
@@ -449,7 +469,13 @@ func (r *Renderer) tick() {
 	r.dirty = make(map[string]bool, len(dirty))
 	dirtySeries := r.dirtySeries
 	r.dirtySeries = make(map[string]bool, len(dirtySeries))
+	dirtyPages := r.dirtyPages
+	r.dirtyPages = make(map[string]bool, len(dirtyPages))
 	r.mu.Unlock()
+
+	for key := range dirtyPages {
+		r.render(key)
+	}
 
 	if len(dirty) == 0 && len(dirtySeries) == 0 {
 		return // nothing moved; every page is already correct
@@ -504,6 +530,10 @@ func (r *Renderer) renderKey(key string) ([]byte, error) {
 	switch {
 	case key == indexKey:
 		html, err := render("index", r.indexView())
+		return []byte(html), err
+
+	case key == lakeKey:
+		html, err := render("lake", r.lakeView())
 		return []byte(html), err
 
 	case strings.HasPrefix(key, "/series/"):
