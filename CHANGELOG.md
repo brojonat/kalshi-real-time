@@ -213,6 +213,22 @@ All notable changes to this project are documented here. The format follows
   for "closes Mon 15:04" and overlapped the moment labels became full
   timestamps.
 
+- Compact every 15 minutes rather than hourly, flush the spool every 120s
+  rather than every 30s, and load every pending batch in one statement instead
+  of one per batch. The first compaction that ever ran merged ~2,000 files and
+  blocked ingest for 895 seconds; the cost is per-file round trips to object
+  storage, so it scales with the backlog and the fix is to never build one.
+  File count is flushes x partitions, and both factors are now smaller: eight
+  queued batches across three series write three files where they previously
+  wrote twenty-four. Exactly-once is unchanged — `filename=true` on the
+  combined read still yields one ledger row per batch, verified against a
+  re-stage of already-loaded batches mixed with a new one.
+- Log compaction on the way in, with the file count it is about to merge. It
+  logged only on completion, so a 15-minute run and a hang looked identical.
+- Log the exception's own message on a failed load. It logged the last line of
+  the traceback, which for a DuckDB conversion error is the caret pointing into
+  the echoed SQL — `"error": "^"`, carrying no information at all.
+
 - Compact on wall-clock boundaries instead of an interval measured from
   startup. Every deploy restarted the sink and reset the timer, so a pod that
   rarely lived an hour never compacted at all — 532 snapshots into the lake's

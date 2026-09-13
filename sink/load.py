@@ -18,7 +18,6 @@ import re
 import os
 import sys
 import time
-import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +26,12 @@ import duckdb
 WORKDIR = Path(os.environ.get("ANALYTICS_WORKDIR", "/workdir/analytics"))
 CATALOG = os.environ.get("LAKE_CATALOG", "ducklake:analytics.ducklake")
 DATA_PATH = os.environ.get("LAKE_DATA_PATH", "./lake_data/")
-COMPACT_EVERY = int(os.environ.get("LAKE_COMPACT_EVERY_S", "3600"))
+# Compact often rather than thoroughly. The cost is dominated by per-file
+# round trips to object storage, so a backlog is expensive in a way that scales
+# with how long you let it build: the first hourly run merged ~2,000 files and
+# blocked ingest for 895 seconds. Smaller, more frequent runs do the same total
+# work in stalls short enough not to matter.
+COMPACT_EVERY = int(os.environ.get("LAKE_COMPACT_EVERY_S", "900"))
 REPORT_EVERY = int(os.environ.get("LAKE_REPORT_EVERY_S", "60"))
 
 # Partition by (day, series), never by ticker. Measured on 288k rows: by ticker
@@ -184,17 +188,35 @@ def already_loaded(db, batch_id: str, table: str) -> bool:
     return bool(row and row[0])
 
 
-def load(db, path: Path, table: str) -> int:
-    batch_id = path.stem
+def load(db, paths: list[Path], table: str) -> tuple[int, int]:
+    """Load a set of spooled batches as a single write.
 
-    if already_loaded(db, batch_id, table):
-        log("batch already loaded, skipping", batch=batch_id, table=table)
-        path.unlink(missing_ok=True)
-        return 0
+    One INSERT per batch file meant one Parquet file *per partition* per batch:
+    with seven series that is seven files every flush, which is how `quotes`
+    reached ~1,400 files an hour and gave compaction 15 minutes of work. Reading
+    every pending batch in one statement collapses that to seven files per drain
+    however many batches are waiting -- which matters most exactly when it is
+    worst, catching up after a stall with dozens of batches queued.
+
+    Exactly-once is unchanged: the ledger still records one row per batch id,
+    written in the same transaction as the data, and `filename` is what lets a
+    combined read still attribute rows to the batch they came from.
+    """
+    fresh = []
+    for path in paths:
+        if already_loaded(db, path.stem, table):
+            log("batch already loaded, skipping", batch=path.stem, table=table)
+            path.unlink(missing_ok=True)
+        else:
+            fresh.append(path)
+    if not fresh:
+        return 0, 0
 
     columns = [c[1] for c in db.execute(f"PRAGMA table_info('lake.{table}')").fetchall()]
     select = ", ".join(columns)
-    src = f"read_json_auto('{path}', format='newline_delimited')"
+    files = ", ".join(f"'{p}'" for p in fresh)
+    src = (f"read_json_auto([{files}], format='newline_delimited', "
+           "union_by_name=true, filename=true)")
     key = MERGE_KEY.get(table)
 
     # Data and ledger in one transaction: verified that a DuckLake transaction
@@ -207,9 +229,10 @@ def load(db, path: Path, table: str) -> int:
         if key is None:
             db.execute(f"INSERT INTO lake.{table} SELECT {select} FROM {src}")
         else:
-            # One row per key in the source, newest wins. MERGE has no defined
-            # behaviour when the same key appears twice on the right-hand side,
-            # and a single batch can easily carry a market twice.
+            # One row per key across the whole set, newest wins. MERGE has no
+            # defined behaviour when the same key appears twice on the
+            # right-hand side, and a market can easily recur across batches --
+            # more easily now that several are merged at once.
             deduped = (
                 f"(SELECT {select} FROM {src} "
                 f"QUALIFY row_number() OVER (PARTITION BY {key} "
@@ -223,9 +246,12 @@ def load(db, path: Path, table: str) -> int:
                 WHEN MATCHED THEN UPDATE SET {sets}
                 WHEN NOT MATCHED THEN INSERT VALUES ({values})""")
 
-        db.execute(
-            "INSERT INTO lake._batches VALUES (?, ?, ?, now())", [batch_id, table, n]
-        )
+        # One ledger row per batch, counted from the file each row came from.
+        db.execute(rf"""
+            INSERT INTO lake._batches
+            SELECT regexp_extract(filename, '([^/]+)\.ndjson$', 1),
+                   '{table}', count(*), now()
+            FROM {src} GROUP BY 1""")
         db.execute("COMMIT")
     except Exception:
         db.execute("ROLLBACK")
@@ -247,8 +273,9 @@ def load(db, path: Path, table: str) -> int:
             log("could not record freshness", level="ERROR",
                 table=table, error=f"{type(exc).__name__}: {exc}")
 
-    path.unlink(missing_ok=True)
-    return n
+    for path in fresh:
+        path.unlink(missing_ok=True)
+    return n, len(fresh)
 
 
 def drain(db) -> int:
@@ -263,18 +290,25 @@ def drain(db) -> int:
             log("unknown table, leaving batches in place", table=table)
             continue
 
-        for path in sorted(table_dir.glob("*.ndjson")):
-            try:
-                n = load(db, path, table)
-                total += n
-                if n:
-                    log("loaded", table=table, batch=path.stem, rows=n)
-            except Exception:
-                # Leave the file. Observations cannot be reproduced, so the
-                # only safe failure is to retry; the server's bounded spool is
-                # what stops this from filling the volume.
-                log("load failed, will retry", table=table, batch=path.stem,
-                    error=traceback.format_exc().strip().splitlines()[-1])
+        batches = sorted(table_dir.glob("*.ndjson"))
+        if not batches:
+            continue
+        try:
+            n, loaded = load(db, batches, table)
+            total += n
+            if n:
+                log("loaded", table=table, batches=loaded, rows=n)
+        except Exception as exc:  # noqa: BLE001 - any failure must be retried
+            # Leave the files. Observations cannot be reproduced, so the only
+            # safe failure is to retry; the server's bounded spool is what
+            # stops this from filling the volume.
+            #
+            # Report the exception's own first line, not the last line of the
+            # traceback: DuckDB parser and conversion errors end with a caret
+            # pointing into the echoed SQL, so this used to log `error: "^"`
+            # and say nothing at all about what went wrong.
+            log("load failed, will retry", table=table, batches=len(batches),
+                error=f"{type(exc).__name__}: {str(exc).strip().splitlines()[0]}")
     return total
 
 
@@ -314,11 +348,31 @@ def compact(db) -> None:
     took one test lake from 4800 files / 9.3MB to 200 files / 1.2MB in 1.7s,
     and a full scan from 184.7ms to 13.9ms.
     """
+    # Say so on the way in. compact() used to log only on completion, so a
+    # 15-minute run and a hung process looked identical from outside -- which
+    # is exactly what happened the first time this ran for real.
+    files = 0
+    try:
+        files = db.execute(
+            f"SELECT count(*) FROM {META}.ducklake_data_file "
+            "WHERE end_snapshot IS NULL").fetchone()[0]
+    except duckdb.Error:
+        pass
+    log("compacting", files=files)
+
     t0 = time.perf_counter()
     db.execute("CALL ducklake_merge_adjacent_files('lake')")
     db.execute("CALL ducklake_expire_snapshots('lake', older_than => now() - INTERVAL '7 days')")
     db.execute("CALL ducklake_cleanup_old_files('lake', older_than => now() - INTERVAL '7 days')")
-    log("compacted", seconds=round(time.perf_counter() - t0, 2))
+    after = files
+    try:
+        after = db.execute(
+            f"SELECT count(*) FROM {META}.ducklake_data_file "
+            "WHERE end_snapshot IS NULL").fetchone()[0]
+    except duckdb.Error:
+        pass
+    log("compacted", seconds=round(time.perf_counter() - t0, 2),
+        files_before=files, files_after=after)
 
 
 # DuckLake keeps its own bookkeeping in a catalog named for the attach alias.

@@ -110,7 +110,13 @@ func loadConfig() config {
 		// observations rather than risk filling the volume and getting the pod
 		// evicted, which would take the dashboard down too.
 		analyticsMaxBytes: int64(envInt("ANALYTICS_SPOOL_MAX_MB", 256)) << 20,
-		analyticsFlush:    time.Duration(envInt("ANALYTICS_FLUSH_S", 30)) * time.Second,
+		// Each flush becomes one Parquet file per partition downstream, so the
+		// flush interval sets the archive's file count: at 30s and seven
+		// series that was ~840 files an hour for quotes alone, and compaction
+		// then needed 15 minutes to clean up after an hour of it. The spool is
+		// flushed on SIGTERM, so a deploy loses nothing; only an ungraceful
+		// kill can lose the buffer, which bounds the risk at one interval.
+		analyticsFlush:    time.Duration(envInt("ANALYTICS_FLUSH_S", 120)) * time.Second,
 		harvestEvery:      time.Duration(envInt("HARVEST_INTERVAL_S", 3600)) * time.Second,
 		refreshEvery:      time.Duration(envInt("WATCHLIST_REFRESH_S", 900)) * time.Second,
 	}

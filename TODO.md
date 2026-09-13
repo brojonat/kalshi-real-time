@@ -30,8 +30,11 @@ Nothing here can be backfilled, so every day it is not running is lost.
   pressure and coverage gaps.
 - [x] **Compact on the hour, not an hour after startup.** The old timer reset
   on every deploy and so never fired; compaction had never once run.
-- [ ] **Consider a file-count trigger as well as the hourly one.** `quotes`
-  reaches ~2k Parquet files between compactions at the current rate.
+- [x] **Cut compaction cost.** 15-minute cadence, 120s spool flush, and one
+  load per drain rather than per batch. The first hourly run merged ~2,000
+  files and blocked ingest for 895s.
+- [ ] **Stop compaction blocking ingest.** `drain()` and `compact()` share a
+  loop, so the archive stalls for the duration of every compaction.
 - [ ] **Cut the lake report below a second.** It is 5.2s, down from 13-20s, and
   what remains is ~5 round trips to a managed Postgres catalog rather than any
   real work.

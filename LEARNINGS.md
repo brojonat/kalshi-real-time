@@ -662,3 +662,51 @@ identity.
 The corollary is that this class of bug is invisible to tests that check
 rendered output, and invisible to a screenshot, because every individual frame
 is correct. What is wrong is the relationship between consecutive frames.
+
+## Compaction cost scales with the backlog, so compact often, not thoroughly
+
+**What happened.** The first compaction that ever ran in production merged
+~2,000 small Parquet files and took **895 seconds**, during which ingest was
+entirely stalled -- `drain()` and `compact()` share one loop. It worked
+(`quotes` went from ~2,000 files to 7, holding 255,936 rows in 5.2MB) but a
+15-minute hourly stall is not a working system.
+
+**Why it is surprising.** The instinct is that compaction is expensive and
+should therefore run rarely. The opposite is true: the cost is dominated by
+per-file round trips to object storage, so it scales with how many files have
+accumulated -- which is a function of how long you waited. Waiting longer makes
+each run superlinearly more disruptive without reducing total work.
+
+**How to avoid it.** Run it often enough that each run is trivial (15 minutes
+here), and cut file *creation* at the source rather than only cleaning up
+after it.
+
+File count is `flushes x partitions`. Two levers, applied together:
+
+- The spool flush interval was 30s, and each flush becomes one Parquet file per
+  partition. With seven series that is ~840 files an hour for `quotes` alone.
+  At 120s it is a quarter of that. The spool flushes on SIGTERM, so a deploy
+  loses nothing and only an ungraceful kill can lose a buffer -- which bounds
+  the risk at one interval.
+- The sink loaded one batch file per `INSERT`, so pending batches multiplied
+  files even when they could have been written together. Reading every pending
+  batch in a single statement makes a drain cost one file per partition however
+  many batches are queued -- which matters most when it is worst, catching up
+  after a stall. `filename=true` on the read is what lets a combined load still
+  write one ledger row per batch, so exactly-once is unchanged.
+
+## Log the start of anything slow, not just the end
+
+`compact()` logged only on completion, so a 15-minute run and a hung process
+were indistinguishable from outside. A monitor watching for the completion line
+sat silent for an hour and timed out with nothing to report, because the thing
+it was watching for genuinely had not happened yet. Anything that can take
+minutes should say so on the way in, and say what it is about to work on.
+
+## `traceback.format_exc().splitlines()[-1]` is the caret, not the error
+
+DuckDB parser and conversion errors end with the offending SQL and a caret line
+pointing into it. Taking the last line of the traceback logged
+`"error": "                    ^"` -- a failure report containing no
+information whatsoever, which cost a debugging cycle to see past. Log
+`f"{type(exc).__name__}: {str(exc).splitlines()[0]}"` instead.
