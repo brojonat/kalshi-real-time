@@ -85,6 +85,16 @@ sink-run: sink-build ## Run the analytics sink against a local lake in ./lakedev
 	docker run --rm -v "$(PWD)/workdir/analytics:/workdir/analytics" -v "$(PWD)/lakedev:/lake" \
 		$(SINK_IMG) --watch --interval 10
 
+.PHONY: set-key
+set-key: ## Load a Kalshi PEM into .env and .env.prod (make set-key PEM=path/to.pem)
+	@test -n "$(PEM)" || { echo "usage: make set-key PEM=/path/to/kalshi.pem"; exit 1; }
+	@python3 -c "import base64,pathlib,sys; \
+	  b=base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode(); \
+	  [ (lambda p: (p.write_text(chr(10).join([l for l in p.read_text().splitlines() \
+	      if not l.startswith('KALSHI_PRIVATE_KEY=')] + ['KALSHI_PRIVATE_KEY='+b])+chr(10)), \
+	      p.chmod(0o600)))(pathlib.Path(f)) for f in ('.env','.env.prod') ]" $(PEM)
+	@echo "KALSHI_PRIVATE_KEY updated in .env and .env.prod; now: make deploy"
+
 .PHONY: provision-lake
 provision-lake: ## Create the R2 bucket and PlanetScale catalog, write .env.prod
 	./scripts/provision-lake.sh

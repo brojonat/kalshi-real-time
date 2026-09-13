@@ -44,13 +44,27 @@ def log(msg: str) -> None:
 
 
 def load_private_key():
-    path = os.environ.get("KALSHI_PRIVATE_KEY_PATH")
+    """Read the key the same way the server does: env first, then a file.
+
+    These used to disagree -- the server accepted KALSHI_PRIVATE_KEY while this
+    only looked for a path -- so a correctly configured deployment made the
+    smoke test quietly skip every signed check and still report success.
+    """
     key_id = os.environ.get("KALSHI_KEY_ID")
-    if not path or not key_id:
+    if not key_id:
+        return None, None
+
+    raw = os.environ.get("KALSHI_PRIVATE_KEY")
+    if raw:
+        # A PEM is multi-line and env files are not, so base64 is accepted too.
+        pem = raw.encode() if "-----BEGIN" in raw else base64.b64decode(raw.strip())
+        return key_id, serialization.load_pem_private_key(pem, password=None)
+
+    path = os.environ.get("KALSHI_PRIVATE_KEY_PATH")
+    if not path:
         return None, None
     with open(os.path.expanduser(path), "rb") as f:
-        key = serialization.load_pem_private_key(f.read(), password=None)
-    return key_id, key
+        return key_id, serialization.load_pem_private_key(f.read(), password=None)
 
 
 def auth_headers(key_id: str, key, method: str, path: str) -> dict[str, str]:
@@ -135,7 +149,8 @@ def main() -> int:
                 check(client, "portfolio balance", "/portfolio/balance", headers=auth_headers(key_id, key, "GET", path))
             )
         else:
-            log("--- no credentials (set KALSHI_KEY_ID + KALSHI_PRIVATE_KEY_PATH), skipping signed checks")
+            log("--- no credentials (set KALSHI_KEY_ID and KALSHI_PRIVATE_KEY"
+                " or KALSHI_PRIVATE_KEY_PATH), skipping signed checks")
 
     if key_id:
         results.append(asyncio.run(check_ws(env["ws"], key_id, key)))
