@@ -102,6 +102,29 @@ def redact(dsn: str) -> str:
     return re.sub(r"://[^:/@]+:[^@]+@", "://***:***@", out)
 
 
+def to_utc_iso(value) -> str | None:
+    """Normalise a timestamp to an RFC3339 string, whatever DuckDB handed back.
+
+    The same column arrives as a datetime or as a string depending on how the
+    batch was staged, and these columns are UTC but carry no offset either way.
+    The server decodes this into a Go time.Time, which requires RFC3339: one
+    offset-less timestamp fails the whole document, so the dashboard shows
+    nothing rather than one blank column.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 def log(msg: str, **kw) -> None:
     rec = {"time": datetime.now(timezone.utc).isoformat(), "level": "INFO", "msg": msg}
     rec.update(kw)
@@ -208,24 +231,21 @@ def load(db, path: Path, table: str) -> int:
         db.execute("ROLLBACK")
         raise
 
+    # Freshness is bookkeeping, and the data is already committed. Nothing here
+    # may fail the load: an earlier version let an AttributeError escape this
+    # block, so a batch that had committed fine was reported as failed, the
+    # spool file was never unlinked, and the retry found the batch already in
+    # the ledger. Catch everything, log it, carry on.
     col = NEWEST_COL.get(table)
     if col:
         try:
-            newest = db.execute(f"SELECT max({col}) FROM {src}").fetchone()[0]
-            if newest is not None:
-                seen = NEWEST.get(table)
-                # These columns are UTC but DuckDB hands back naive datetimes,
-                # and a naive isoformat has no offset. The server decodes this
-                # file into a Go time.Time, which requires RFC3339 -- one
-                # offset-less timestamp fails the whole document, so the
-                # dashboard would show nothing at all.
-                if newest.tzinfo is None:
-                    newest = newest.replace(tzinfo=timezone.utc)
-                iso = newest.isoformat()
-                if seen is None or iso > seen:
-                    NEWEST[table] = iso
-        except duckdb.Error:
-            pass
+            iso = to_utc_iso(
+                db.execute(f"SELECT max({col}) FROM {src}").fetchone()[0])
+            if iso and (NEWEST.get(table) is None or iso > NEWEST[table]):
+                NEWEST[table] = iso
+        except Exception as exc:  # noqa: BLE001 - must not fail a loaded batch
+            log("could not record freshness", level="ERROR",
+                table=table, error=f"{type(exc).__name__}: {exc}")
 
     path.unlink(missing_ok=True)
     return n
@@ -348,15 +368,9 @@ def _newest_from_stats(db) -> dict[str, str]:
         return out
 
     for name, value in rows:
-        if not value:
-            continue
-        try:
-            ts = datetime.fromisoformat(str(value))
-        except ValueError:
-            continue
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        out[name] = ts.isoformat()
+        iso = to_utc_iso(value)
+        if iso:
+            out[name] = iso
     return out
 
 

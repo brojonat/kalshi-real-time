@@ -576,3 +576,24 @@ formatting detail presenting as a total outage.
 **How to avoid it.** Stamp `tzinfo=timezone.utc` before `isoformat()` on
 anything crossing a language boundary. `TestSinkReportDecodes` pins the
 contract, since nothing type-checks a file passed between two containers.
+
+## Bookkeeping after the commit must not be able to fail the commit
+
+**What happened.** Freshness tracking ran after the load transaction committed:
+read `max(observed_at)` from the staged batch, stash it in a dict. It was
+wrapped in `except duckdb.Error`, which does not catch an `AttributeError` —
+and `max()` returns a *string* rather than a datetime depending on how the
+batch was staged. So `newest.tzinfo` raised, the exception escaped past
+`path.unlink()`, and `load()` reported failure for a batch that had already
+committed. The retry found it in the ledger and skipped it, correctly, but the
+spool file was never removed on the first pass.
+
+**Why it is surprising.** The data was fine and the ledger was fine. Only the
+*reporting* was broken, and it presented as `load failed, will retry` on every
+batch — a log that reads like data loss and is not.
+
+**How to avoid it.** After the commit, catch `Exception` and log, never a
+specific error class. And note this is the mirror image of the swallowed-error
+entry above: too narrow a catch turns a cosmetic bug into an apparent failure,
+too broad a catch around a *query* hides a typo forever. The distinction is
+whether the work is load-bearing, not how confident you are in the code.
