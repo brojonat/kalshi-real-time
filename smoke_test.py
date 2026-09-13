@@ -143,7 +143,7 @@ def main() -> int:
 
         key_id, key = load_private_key()
         if key_id:
-            log("--- credentials found, running signed checks")
+            log(f"--- credentials found (key id {key_id[:13]}...), running signed checks")
             path = f"{API_PREFIX}/portfolio/balance"
             results.append(
                 check(client, "portfolio balance", "/portfolio/balance", headers=auth_headers(key_id, key, "GET", path))
@@ -156,6 +156,17 @@ def main() -> int:
         results.append(asyncio.run(check_ws(env["ws"], key_id, key)))
 
     failed = [r for r in results if not r["ok"]]
+
+    # A 401 here is almost always a mismatched pair rather than a bad key, and
+    # Kalshi's "NOT_FOUND" detail points nowhere useful. Say what to check.
+    if key_id and any(r.get("status") == 401 or "401" in str(r.get("error", "")) for r in results):
+        log("")
+        log(f"    The signed checks failed with the key id {key_id[:13]}...")
+        log("    Kalshi issues a new key id with every key, so a new PEM paired")
+        log("    with a previous id fails exactly like this. Check the id against")
+        log("    the one shown next to this key in the Kalshi dashboard:")
+        log("")
+        log("        make set-key PEM=<path> ID=<key-id-from-dashboard>")
     if args.json:
         json.dump({"env": args.env, "results": results}, sys.stdout, indent=2)
         print()
