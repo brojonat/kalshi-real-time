@@ -331,6 +331,26 @@ form. And claim the file -- rename it into `working/` -- *before* the long
 operation, or an overwrite landing mid-fit gets moved aside unfitted at the
 end and that cycle is silently skipped.
 
+## Partitioning by a high-cardinality key makes the data bigger, not faster
+
+**What happened.** Partitioning a DuckLake table by `(day, ticker)` instead of
+`(day, series)` made the same 288,000 rows take **13x more disk** -- 9.3 MB
+against 0.71 MB -- with 4,800 files against 96, and an 8x slower ingest.
+
+**Why it was surprising.** Partitioning by the thing you filter on is the
+standard advice, and the single-market lookup it was meant to accelerate was not
+even faster (11.3ms against 10.9ms): row-group statistics already prune that
+well. The cost is multiplicative and easy to miss --
+**files ≈ flushes x partitions with data** -- so a 60-second flush across 464
+markets is 668,000 files a day. Tiny Parquet files also have no dictionary to
+share, which is where the 13x size came from.
+
+**How to avoid it.** Partition on something low-cardinality and stable, and let
+row-group statistics handle the rest. Run `ducklake_merge_adjacent_files` on a
+schedule regardless: it took the bad layout from 4,800 files / 9.3 MB to 200
+files / 1.2 MB in 1.7s, and a full scan from 184.7ms to 13.9ms. Frequent small
+writes need compaction whatever the partition key.
+
 ## Wrapping http.ResponseWriter breaks SSE
 
 **What happened.** Not hit here, because this app's only middleware is a

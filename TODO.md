@@ -24,10 +24,15 @@
 
 ## Next
 
-- [ ] **Analytics sink** — design proposed in `ANALYTICS.md`, nothing built.
-      Schema, interface and volumes are worked out; five open questions are
-      listed there and want answers before code. Build order is harvester
-      first (labelled data on day one), tick sink last
+- [ ] **Analytics sink** — design in `ANALYTICS.md`, nothing built. Stores what
+      we observe (quote sizes, book depth, executions, our own latency), none of
+      which REST serves or can backfill. Partition `(day, series)` — measured
+      13x worse by ticker. Five open questions there want answers before code;
+      the one with the longest half-life is which markets to record, since a
+      wrong archive cannot be fixed retroactively
+- [ ] Subscribe to the `trade` channel and measure its volume. Individual fills
+      are the one signal that cannot be reconstructed from anything else, and we
+      do not currently collect them
 
 - [ ] Decide the posterior UI properly. The residual chart is the useful view;
       the CDF band is real but invisible at 1.4¢ on a 0–100¢ axis. Candidates:

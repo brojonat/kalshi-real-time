@@ -1,157 +1,179 @@
 # Analytics sink — design
 
-Status: **proposal**. Nothing here is built. The measurements are real; the
-schema is not settled.
+Status: **proposal**. Nothing is built. The measurements are real; the schema is
+not settled.
 
-## What this is for
+## The premise
 
-Training, not logging. That distinction decides almost everything below: a
-logging store optimises for "what happened", a training store optimises for
-"what can I learn from, and what is the label".
+Store what we observe, not what anyone can fetch. Kalshi's REST API serves
+OHLC candlesticks to everybody, so re-storing them buys nothing — the archive
+would be a slower copy of a public endpoint.
 
-The label question is the one that matters, and Kalshi answers it well:
+What the API does *not* serve, and cannot serve retroactively:
 
-```
-result:           "yes" | "no"
-expiration_value: "77260.28"      <- the realised value of the underlying
-```
+- **quote sizes** — how much is resting at the touch, every time it changes
+- **order book depth** — the whole ladder of resting orders, not just the top
+- **individual executions** — the `trade` channel, with size and aggressor
+  side. Candles give aggregate volume for a minute; they do not give the fills
+- **sub-minute timing** — when things happened, not which minute they fell in
+- **our own latency** — the gap between the exchange's timestamp and when we
+  saw it, from our vantage point
 
-`expiration_value` is per *event*, not per market, so one number labels an
-entire ladder at once. Checked against 6,000 settled markets across KXBTCD and
-KXETHD: `strike <= expiration_value` predicted settlement for **6,000 of
-6,000**. The labels are exact and derivable, which means a posterior can be
-scored against a realised draw (CRPS, log score) rather than only checked
-against 188 independent binary outcomes.
+None of that can be backfilled. It exists only if something was watching, which
+is exactly what makes it an asset after a few months. This design optimises for
+capturing it faithfully.
 
-## The finding that should shape the build
+## The one REST dependency that stays
 
-There are two sources of history, with very different properties.
+Labels. Kalshi settles with `expiration_value` — the realised value of the
+underlying — and it is per *event*, so one number labels an entire ladder.
+Verified against 6,000 settled markets: `strike <= expiration_value` predicted
+settlement **6,000 of 6,000**.
 
-**Harvested (REST).** Kalshi serves 1-minute candlesticks per market:
-`/series/{s}/markets/{t}/candlesticks`, with OHLC for price, yes_bid and
-yes_ask, plus volume and open interest. Verified on a settled market: 60
-candles over its 1-hour lifetime, every one carrying volume. Combined with
-`expiration_value`, **this is a labelled training set available today**, with no
-waiting.
+That number never appears on the WebSocket. Without it the archive is an
+unlabelled pile forever, so a small settlements harvest is not optional —
+roughly 2,500 rows per series per day, and it is the thing that turns
+observations into training data.
 
-Caveat: the settled-market listing reaches back only about two days, so
-history has to be harvested on a cadence or it is gone.
-
-**Streamed (WebSocket).** Quote sizes, full order book depth, sub-minute
-detail. None of it is in the REST API, so it can only be accumulated forward —
-and it is unlabelled until the market settles.
-
-**This inverts the obvious build order.** The tick sink is the exciting piece
-and the less useful one: it produces unlabelled data that becomes trainable in
-months. The harvester produces a labelled dataset on day one. Build the
-harvester first.
+The market dimension (strike, close time, event grouping) also comes from REST,
+for the same reason: the stream carries tickers, not their meaning.
 
 ## Tables
 
-Two speeds, kept separate because they have different provenance, cadence and
-trust. Prices are stored as `DECIMAL(6,4)` dollars — exactly as the API states
-them — rather than as cents. The base layer should be lossless; cents belong in
-a view.
-
-### Harvested
+Prices are `DECIMAL(6,4)` dollars, exactly as the API states them. The base
+layer should be lossless; cents belong in a view.
 
 ```sql
--- Dimension. One row per market, MERGE INTO on ticker.
-CREATE TABLE markets (
-    ticker            VARCHAR NOT NULL,
-    series            VARCHAR NOT NULL,
-    event_ticker      VARCHAR,          -- the group sharing one expiration_value
-    title             VARCHAR,
-    yes_sub_title     VARCHAR,
-    strike            DOUBLE,           -- parsed; NULL for named outcomes
-    strike_type       VARCHAR,
-    category          VARCHAR,
-    open_time         TIMESTAMP,
-    close_time        TIMESTAMP,
-    expiration_time   TIMESTAMP,
-    first_seen        TIMESTAMP NOT NULL,
-    last_seen         TIMESTAMP NOT NULL
+-- Everything we observed about a quote, when we observed it.
+CREATE TABLE quotes (
+    exchange_ts    TIMESTAMP NOT NULL,   -- Kalshi's ts_ms
+    observed_at    TIMESTAMP NOT NULL,   -- when this process saw it
+    day            DATE NOT NULL,
+    series         VARCHAR NOT NULL,
+    ticker         VARCHAR NOT NULL,
+    yes_bid        DECIMAL(6,4), yes_ask       DECIMAL(6,4),
+    yes_bid_size   DECIMAL(18,2), yes_ask_size DECIMAL(18,2),
+    last_price     DECIMAL(6,4),
+    volume         DECIMAL(18,2),
+    open_interest  DECIMAL(18,2),
+    dollar_volume  BIGINT
 );
 
--- The labels.
+-- Executions. Not aggregate volume -- the individual fills.
+CREATE TABLE trades (
+    exchange_ts    TIMESTAMP NOT NULL,
+    observed_at    TIMESTAMP NOT NULL,
+    day            DATE NOT NULL,
+    series         VARCHAR NOT NULL,
+    ticker         VARCHAR NOT NULL,
+    price          DECIMAL(6,4),
+    size           DECIMAL(18,2),
+    taker_side     VARCHAR               -- which side lifted
+);
+
+-- Periodic full book snapshots, NOT the delta stream. Deltas are
+-- replay-dependent and we have measured them drifting: 2 books in 20 crossed
+-- over 7,857 deltas with nothing in the path that could drop a message. A
+-- snapshot is self-contained and cannot drift.
+CREATE TABLE books (
+    observed_at    TIMESTAMP NOT NULL,
+    day            DATE NOT NULL,
+    series         VARCHAR NOT NULL,
+    ticker         VARCHAR NOT NULL,
+    bids           STRUCT(price DECIMAL(6,4), size DECIMAL(18,2))[],
+    asks           STRUCT(price DECIMAL(6,4), size DECIMAL(18,2))[],
+    bid_depth      DECIMAL(18,2), ask_depth DECIMAL(18,2),
+    best_bid       DECIMAL(6,4),  best_ask  DECIMAL(6,4)
+);
+
+-- What we were watching, and when. Without this, "no quotes" is ambiguous.
+CREATE TABLE coverage (
+    started_at     TIMESTAMP NOT NULL,
+    ended_at       TIMESTAMP,
+    reason         VARCHAR,              -- resync | error | shutdown
+    tickers        BIGINT,               -- how many were subscribed
+    series         VARCHAR[]
+);
+
+-- Labels, from REST.
 CREATE TABLE settlements (
     ticker            VARCHAR NOT NULL,
     event_ticker      VARCHAR,
     series            VARCHAR NOT NULL,
-    result            VARCHAR,          -- yes | no
-    settled_yes       BOOLEAN,
-    expiration_value  DOUBLE,           -- realised underlying, shared per event
-    close_time        TIMESTAMP,
-    expiration_time   TIMESTAMP,
-    status            VARCHAR,          -- settled | finalized
+    result            VARCHAR, settled_yes BOOLEAN,
+    expiration_value  DOUBLE,            -- realised underlying, per event
+    close_time        TIMESTAMP, expiration_time TIMESTAMP,
+    status            VARCHAR,
     captured_at       TIMESTAMP NOT NULL
 );
 
--- 1-minute bars, backfillable. The training base table.
-CREATE TABLE candles (
-    ts                TIMESTAMP NOT NULL,   -- end_period_ts
-    ticker            VARCHAR NOT NULL,
-    series            VARCHAR NOT NULL,
-    price_open        DECIMAL(6,4), price_high DECIMAL(6,4),
-    price_low         DECIMAL(6,4), price_close DECIMAL(6,4),
-    price_mean        DECIMAL(6,4),
-    bid_open          DECIMAL(6,4), bid_high  DECIMAL(6,4),
-    bid_low           DECIMAL(6,4), bid_close DECIMAL(6,4),
-    ask_open          DECIMAL(6,4), ask_high  DECIMAL(6,4),
-    ask_low           DECIMAL(6,4), ask_close DECIMAL(6,4),
-    volume            DECIMAL(18,2),
-    open_interest     DECIMAL(18,2)
-);
--- ALTER TABLE candles SET PARTITIONED BY (year(ts), month(ts));
-```
-
-### Streamed
-
-```sql
--- One row per observed change. Quotes that move nothing are not rows.
-CREATE TABLE quotes (
-    ts                TIMESTAMP NOT NULL,
-    ticker            VARCHAR NOT NULL,
-    yes_bid           DECIMAL(6,4), yes_ask DECIMAL(6,4),
-    yes_bid_size      DECIMAL(18,2), yes_ask_size DECIMAL(18,2),
-    last_price        DECIMAL(6,4),
-    volume            DECIMAL(18,2),
-    open_interest     DECIMAL(18,2),
-    dollar_volume     BIGINT
-);
--- ALTER TABLE quotes SET PARTITIONED BY (year(ts), month(ts), day(ts));
-
--- Periodic full book snapshots. NOT the delta stream: deltas are replay-
--- dependent and we have measured them drifting (2 books in 20 crossed over
--- 7857 deltas). A snapshot is self-contained and cannot drift.
-CREATE TABLE books (
-    ts                TIMESTAMP NOT NULL,
-    ticker            VARCHAR NOT NULL,
-    bids              STRUCT(price DECIMAL(6,4), size DECIMAL(18,2))[],
-    asks              STRUCT(price DECIMAL(6,4), size DECIMAL(18,2))[],
-    bid_depth         DECIMAL(18,2),    -- precomputed, the common case
-    ask_depth         DECIMAL(18,2),
-    best_bid          DECIMAL(6,4),
-    best_ask          DECIMAL(6,4)
+-- Dimension, from REST. MERGE INTO on ticker.
+CREATE TABLE markets (
+    ticker VARCHAR NOT NULL, series VARCHAR NOT NULL, event_ticker VARCHAR,
+    title VARCHAR, yes_sub_title VARCHAR, strike DOUBLE, strike_type VARCHAR,
+    category VARCHAR, open_time TIMESTAMP, close_time TIMESTAMP,
+    expiration_time TIMESTAMP, first_seen TIMESTAMP NOT NULL,
+    last_seen TIMESTAMP NOT NULL
 );
 
 -- Our own model output, so the model can be scored against what happened.
 CREATE TABLE posteriors (
-    fitted_at         TIMESTAMP NOT NULL,
-    data_at           TIMESTAMP,
-    series            VARCHAR NOT NULL,
-    event_close_time  TIMESTAMP,
-    model             VARCHAR NOT NULL,
-    ok                BOOLEAN,
-    r_hat_max         DOUBLE, divergences INTEGER, ess_bulk_min DOUBLE,
-    median            DOUBLE, sigma DOUBLE,
-    curve             STRUCT(strike DOUBLE, mean DOUBLE, lo DOUBLE, hi DOUBLE)[]
+    fitted_at TIMESTAMP NOT NULL, data_at TIMESTAMP,
+    series VARCHAR NOT NULL, event_close_time TIMESTAMP,
+    model VARCHAR NOT NULL, ok BOOLEAN,
+    r_hat_max DOUBLE, divergences INTEGER, ess_bulk_min DOUBLE,
+    median DOUBLE, sigma DOUBLE,
+    curve STRUCT(strike DOUBLE, mean DOUBLE, lo DOUBLE, hi DOUBLE)[]
 );
 ```
 
+### Why `coverage` earns its place
+
+The ingest reconnects every 15 minutes by design and on every error. During a
+reconnect we see nothing. A model trained on this archive cannot tell a quiet
+market from a disconnected collector unless we write down which it was, and
+that distinction is the difference between a dataset and a pile of rows.
+
+### Why two timestamps
+
+`exchange_ts` is Kalshi's stamp; `observed_at` is ours. The difference is feed
+latency from our vantage point, which nobody else can measure for us. It also
+makes gaps and reordering visible instead of silently smoothed away.
+
+## Partitioning: `(day, series)`, not `(day, ticker)`
+
+Measured, because the instinct to partition by market is strong and wrong.
+288,000 rows, 200 markets, 4 series, 24 hourly flushes:
+
+| Partitioning | Files | On disk | Ingest | 1 market | 1 series | Full scan |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `day, series` | **96** | **0.71 MB** | 0.6 s | 10.9 ms | 8.9 ms | 12.6 ms |
+| `day, ticker` | 4,800 | 9.3 MB | 5.0 s | 11.3 ms | 65.4 ms | 184.7 ms |
+
+The same data takes **13x more space** partitioned by ticker, because tiny
+Parquet files have no dictionary to share and per-file overhead dominates. It is
+not even faster for the single-market lookup it was supposed to help — row-group
+statistics already prune that well.
+
+The cause is multiplicative: **files ≈ flushes × partitions with data.** At 464
+markets and a 60-second flush that is 1,440 × 464 files a day. By series it is
+1,440 × 7.
+
+Two follow-ups worth knowing:
+
+- **Compaction fixes it after the fact**, and is required either way.
+  `ducklake_merge_adjacent_files` took the ticker-partitioned lake from 4,800
+  files / 9.3 MB to 200 files / 1.2 MB in 1.7 s, and the full scan from 184.7 ms
+  to 13.9 ms. Even compacted it is still worse than `(day, series)` at 0.71 MB.
+- **Sorting by ticker inside the file is marginal** — 10.5 ms against 11.6 ms.
+  Not worth designing around at this scale.
+
+So: partition `(day, series)`, run compaction on a schedule, and let row-group
+statistics handle per-market pruning.
+
 ## The interface
 
-The same shape as the Bayesian sidecar, deliberately — one pattern to learn:
+Same shape as the Bayesian sidecar, deliberately — one pattern to learn:
 
 ```
 server  --writes-->  /workdir/analytics/in/<table>/<batch_id>.ndjson
@@ -160,80 +182,84 @@ sink    --INSERT-->  DuckLake  (data + ledger row, one transaction)
 sink    --deletes->  the claim
 ```
 
-**NDJSON, not Parquet.** The server would need a Parquet writer dependency to
-emit Parquet; `encoding/json` is stdlib and DuckDB reads NDJSON natively with
+**NDJSON, not Parquet.** Emitting Parquet from Go means a new dependency;
+`encoding/json` is stdlib and DuckDB reads NDJSON natively via
 `read_json_auto`. The file is local and deleted after ingest, so its size on
-disk does not matter. Keep the format conversion on the side that already has
+disk is irrelevant. Keep the format conversion on the side that already has
 DuckDB.
 
 **Exactly-once via a ledger.** DuckLake has no primary keys, so a retry after a
 crash would duplicate rows. Verified: a transaction touching two tables produces
-exactly one snapshot, and rollback leaves nothing. So the sink writes the data
-and a `_batches` row in one transaction, and skips any batch already in the
-ledger. That is genuinely exactly-once, not approximately.
+exactly one snapshot, and rollback leaves nothing behind. The sink writes data
+and a `_batches` row in one transaction and skips batches already present.
 
 ```sql
 CREATE TABLE _batches (
-    batch_id     VARCHAR NOT NULL,
-    table_name   VARCHAR NOT NULL,
-    rows         BIGINT,
-    ingested_at  TIMESTAMP NOT NULL
+    batch_id VARCHAR NOT NULL, table_name VARCHAR NOT NULL,
+    rows BIGINT, ingested_at TIMESTAMP NOT NULL
 );
 ```
 
+Note the difference from the Bayesian worker, which *drops* a result it cannot
+deliver because a quote ladder goes stale in seconds. Observations are the
+opposite: they are irreplaceable, so the sink retries indefinitely and the
+server applies backpressure rather than discarding. **If the sink is down, the
+server should stop writing new batches before it fills the volume, and say so
+loudly.**
+
 ## Configuration
 
-Local prototype and production differ only in the ATTACH string:
+Local and production differ only in the ATTACH string:
 
 ```bash
-# Local: DuckDB catalog, files on disk
+# Local prototype
 LAKE_CATALOG=ducklake:analytics.ducklake
 LAKE_DATA_PATH=./lake_data/
 
-# Production: Postgres catalog, files on object storage
+# Production
 LAKE_CATALOG="ducklake:postgres:host=... dbname=kalshi_lake user=... password=..."
 LAKE_DATA_PATH=s3://kalshi-lake/data/
-LAKE_S3_ENDPOINT=...
-LAKE_S3_ACCESS_KEY=...
-LAKE_S3_SECRET_KEY=...
+LAKE_S3_ENDPOINT= / LAKE_S3_ACCESS_KEY= / LAKE_S3_SECRET_KEY=
 ```
 
 ## Volume
 
-Measured or derived from measurements, per day:
+Derived from measurements on the live feed:
 
 | Table | Rows/day | Basis |
 | --- | ---: | --- |
-| `candles` | ~150k per series, unfiltered | ~2,500 settled KXBTCD markets/day x 60 candles |
-| `candles` filtered to volume > 0 | ~15–30k per series | most strikes never trade |
-| `settlements` | ~2,500 per series | one per settled market |
 | `quotes` | ~2.6M | 62 ticker events/s for 464 markets, deduped on change |
 | `books` | ~670k | 464 markets x 1 snapshot/min |
+| `trades` | unknown | the `trade` channel is not yet subscribed — measure first |
+| `settlements` | ~2.5k per series | one per settled market |
+| `coverage` | ~100 | one row per connection, ~96/day at 15-minute resync |
 
-`quotes` is the only table large enough to need thought. Day partitions and
-zstd should keep it to a few hundred MB/day; if that is unwelcome, sampling
-only the markets a model actually uses is the cheaper lever than compression.
+At the compression seen in the partitioning test, `quotes` should land in the
+low hundreds of MB per day. A year is then tens of GB — fine on object storage,
+and the only table large enough to need a retention conversation.
 
 ## Open questions
 
-1. **Which markets?** Everything in `KALSHI_SERIES`, or a curated training
-   watchlist? The current watchlist is chosen for what is interesting to *look*
-   at, which is not the same as what is useful to learn from.
-2. **Retention on `quotes`.** Keep forever, or expire raw ticks after the
-   candles for that period are harvested? `ducklake_expire_snapshots` makes this
-   cheap either way.
-3. **Book snapshot cadence.** Every 60s is a guess. The right number depends on
-   whether depth is a feature at the minute scale or the second scale.
-4. **The `trade` channel.** Actual executions are more informative than quotes
-   for some models and we do not subscribe to it. Cheap to add, and it is the
-   one data source that cannot be reconstructed from anything else.
-5. **Backfill depth on day one.** The settled listing reaches back ~2 days. Is
-   there a deeper source, or does the archive start the day the harvester does?
+1. **Which markets?** The current watchlist is chosen for what is interesting to
+   *look at*, which is not the same as what is useful to learn from. This is the
+   decision with the longest half-life: an archive of the wrong markets cannot
+   be fixed retroactively.
+2. **Book snapshot cadence.** Every 60s is a guess. If depth matters at the
+   second scale, 60s throws away the signal; if it matters at the minute scale,
+   faster is waste.
+3. **`trade` channel volume.** Unmeasured. Worth a 60-second subscribe before
+   committing to a schema.
+4. **Retention on `quotes`.** Keep everything, or thin older data once its
+   information is captured in derived features?
+5. **Backpressure policy.** What should the server do when the sink is down for
+   an hour — block, spill to disk with a cap, or drop with a loud counter?
 
 ## Build order
 
-1. **Harvester + `markets`/`settlements`/`candles`.** Labelled training data
-   immediately; no dependency on the live path.
-2. **`posteriors`.** Already produced, trivially small, makes the existing model
+1. **`coverage` + `quotes`.** The irreplaceable stream, plus the record of when
+   we were watching. Nothing else is worth capturing without these.
+2. **`settlements` + `markets`.** Small REST harvest; turns the stream into
+   labelled data.
+3. **`books`, then `trades`.** Both need a cadence/volume decision first.
+4. **`posteriors`.** Trivially small, already produced, makes the model
    scoreable.
-3. **`quotes`, then `books`.** The parts that only pay off later.
