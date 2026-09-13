@@ -85,6 +85,10 @@ sink-run: sink-build ## Run the analytics sink against a local lake in ./lakedev
 	docker run --rm -v "$(PWD)/workdir/analytics:/workdir/analytics" -v "$(PWD)/lakedev:/lake" \
 		$(SINK_IMG) --watch --interval 10
 
+.PHONY: provision-lake
+provision-lake: ## Create the R2 bucket and PlanetScale catalog, write .env.prod
+	./scripts/provision-lake.sh
+
 .PHONY: lake-query
 lake-query: ## Open a DuckDB shell on the local lake
 	docker run --rm -it -v "$(PWD)/lakedev:/lake" --entrypoint python $(SINK_IMG) -c \
