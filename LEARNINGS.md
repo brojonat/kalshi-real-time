@@ -597,3 +597,38 @@ specific error class. And note this is the mirror image of the swallowed-error
 entry above: too narrow a catch turns a cosmetic bug into an apparent failure,
 too broad a catch around a *query* hides a typo forever. The distinction is
 whether the work is load-bearing, not how confident you are in the code.
+
+## A timer measured from process start never fires if you deploy often enough
+
+**What happened.** Compaction was scheduled as "an hour after the sink starts",
+and the sink restarts on every deploy. Deploying a few times an hour meant the
+timer reset before it ever expired: **532 snapshots into the lake's life, not
+one was a compaction**, while `quotes` accumulated 1,956 Parquet files for
+154k rows.
+
+**Why it is surprising.** Nothing failed. The code was correct, the interval
+was configured, the logs were clean, and the work simply never happened. It was
+only visible because the dashboard put "1.9k parquet files" next to "last
+compaction never" — neither number is alarming alone.
+
+**How to avoid it.** Schedule periodic maintenance on wall-clock buckets
+(`int(time.time() // interval)`) rather than on elapsed time since startup.
+Whichever process is alive at the boundary does the work, and restarts cannot
+push it back. Initialise the bucket to the *current* one so a deploy does not
+trigger the work on its way up.
+
+Corollary: report "when did this last happen" from durable state, not from a
+variable in the process. `last_compact` was process-local, so every deploy
+reset the dashboard to "never" regardless of the truth. DuckLake records
+compactions in its snapshot log as `merge_adjacent`, which outlives any pod.
+
+## Catalog introspection is not portable across DuckLake backends
+
+`information_schema` does not exist under a DuckDB-file catalog, and
+`duckdb_tables()` cannot see through a Postgres attachment — it returns zero
+rows rather than an error, which is the more dangerous half. So neither works
+for both, and code that lists catalog tables has to branch on the backend.
+
+This only surfaced because a local prototype lake was used to test something
+unrelated. Production had been fine throughout; the local path, which the
+README promises works, was broken on arrival.

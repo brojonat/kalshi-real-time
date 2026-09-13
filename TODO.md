@@ -28,9 +28,10 @@ Nothing here can be backfilled, so every day it is not running is lost.
 - [x] **A page showing the state of the lake** — `/lake`, fed by a report the
   sink writes into the shared workdir. Row counts, freshness, files, spool
   pressure and coverage gaps.
-- [ ] **Compact more often, or on a file-count trigger.** `quotes` reached 1.3k
-  Parquet files for 95k rows between compactions; the small-file count is the
-  thing the dashboard now makes visible.
+- [x] **Compact on the hour, not an hour after startup.** The old timer reset
+  on every deploy and so never fired; compaction had never once run.
+- [ ] **Consider a file-count trigger as well as the hourly one.** `quotes`
+  reaches ~2k Parquet files between compactions at the current rate.
 - [ ] **Cut the lake report below a second.** It is 5.2s, down from 13-20s, and
   what remains is ~5 round trips to a managed Postgres catalog rather than any
   real work.

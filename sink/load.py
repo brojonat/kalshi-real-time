@@ -278,6 +278,34 @@ def drain(db) -> int:
     return total
 
 
+def compact_bucket() -> int:
+    """Which wall-clock window we are in. Changes on the boundary, for everyone.
+
+    With the default hour this lands on the hour, because the epoch is
+    UTC-aligned; a shorter setting divides the hour evenly.
+    """
+    return int(time.time() // COMPACT_EVERY)
+
+
+def last_compaction(db) -> str | None:
+    """When compaction last ran, according to the catalog rather than to us.
+
+    Process-local state resets on every deploy, so the dashboard reported
+    "never" no matter how long the archive had been running. DuckLake records
+    the operation in the snapshot log, which outlives any one pod.
+    """
+    try:
+        row = db.execute(f"""
+            SELECT max(s.snapshot_time)::VARCHAR
+            FROM {META}.ducklake_snapshot_changes c
+            JOIN {META}.ducklake_snapshot s USING (snapshot_id)
+            WHERE c.changes_made LIKE '%merge_adjacent%'""").fetchone()
+    except duckdb.Error as e:
+        log("could not read compaction history", level="ERROR", error=str(e))
+        return None
+    return to_utc_iso(row[0]) if row else None
+
+
 def compact(db) -> None:
     """Merge small files. Required, not optional.
 
@@ -300,6 +328,29 @@ META = "__ducklake_metadata_lake"
 # most recent handful are worth showing.
 GAP_SECONDS = 180
 GAP_LIMIT = 20
+
+
+def _inlined_delete_tables(db) -> list[str]:
+    """Names of the tables holding deletes against inlined rows.
+
+    There is no registry for these the way there is for inlined data, so they
+    have to be listed -- and how you list them depends on what is backing the
+    catalog. `information_schema` does not exist on a DuckDB-file catalog, and
+    `duckdb_tables()` cannot see through a Postgres attachment, so neither
+    works for both and the backend has to be named explicitly.
+    """
+    if CATALOG.startswith("ducklake:postgres:"):
+        sql = (f"SELECT table_name FROM {META}.information_schema.tables "
+               "WHERE table_name LIKE 'ducklake_inlined_delete_%'")
+    else:
+        sql = ("SELECT table_name FROM duckdb_tables() "
+               f"WHERE database_name = '{META}' "
+               "AND table_name LIKE 'ducklake_inlined_delete_%'")
+    try:
+        return [r[0] for r in db.execute(sql).fetchall()]
+    except duckdb.Error as e:
+        log("could not list inlined delete tables", level="ERROR", error=str(e))
+        return []
 
 
 def _inlined_counts(db) -> tuple[dict[int, int], dict[int, int]]:
@@ -326,9 +377,7 @@ def _inlined_counts(db) -> tuple[dict[int, int], dict[int, int]]:
     ]
     parts += [
         (int(name.rsplit("_", 1)[1]), "delete", name)
-        for (name,) in db.execute(f"""
-            SELECT table_name FROM {META}.information_schema.tables
-            WHERE table_name LIKE 'ducklake_inlined_delete_%'""").fetchall()
+        for name in _inlined_delete_tables(db)
     ]
     if not parts:
         return data, deletes
@@ -374,7 +423,7 @@ def _newest_from_stats(db) -> dict[str, str]:
     return out
 
 
-def lake_stats(db, last_compact: float | None) -> dict:
+def lake_stats(db) -> dict:
     """Describe the archive well enough to tell working from stopped.
 
     The server cannot do this -- it holds no lake credentials by design -- so
@@ -461,8 +510,7 @@ def lake_stats(db, last_compact: float | None) -> dict:
         "catalog": redact(CATALOG),
         "data_path": DATA_PATH,
         "snapshots": snapshots,
-        "last_compact": (datetime.fromtimestamp(last_compact, timezone.utc).isoformat()
-                         if last_compact else None),
+        "last_compact": last_compaction(db),
         "query_ms": int((time.perf_counter() - started) * 1000),
         "tables": tables,
         "coverage_gaps": gaps,
@@ -502,25 +550,29 @@ def main() -> int:
     db = connect()
     log("sink started", workdir=str(WORKDIR), catalog=redact(CATALOG), data_path=DATA_PATH)
 
-    last_compact_at: float | None = None
-
     if args.once:
         drain(db)
         compact(db)
-        last_compact_at = time.time()
-        report(lake_stats(db, last_compact_at))
+        report(lake_stats(db))
         return 0
 
-    last_compact = time.monotonic()
+    # Compact on wall-clock boundaries rather than on an interval measured from
+    # startup. Every deploy restarts this process, so an "an hour after we
+    # started" timer meant a pod that rarely lived a full hour never compacted
+    # at all: 532 snapshots into the lake's life not one was a compaction,
+    # while quotes accumulated 1.4k Parquet files. Bucketing wall-clock time
+    # means whichever pod is alive at the boundary does the work, and restarts
+    # cannot push it back. Starting from the current bucket rather than from
+    # zero keeps a deploy from compacting on the way up.
+    last_bucket = compact_bucket()
     last_report = 0.0
     while True:
         drain(db)
-        if time.monotonic() - last_compact > COMPACT_EVERY:
+        if compact_bucket() != last_bucket:
             compact(db)
-            last_compact = time.monotonic()
-            last_compact_at = time.time()
+            last_bucket = compact_bucket()
         if time.monotonic() - last_report > REPORT_EVERY:
-            report(lake_stats(db, last_compact_at))
+            report(lake_stats(db))
             last_report = time.monotonic()
         time.sleep(args.interval)
 

@@ -192,6 +192,16 @@ All notable changes to this project are documented here. The format follows
   catalog verbatim, which for a Postgres catalog is a libpq string containing a
   live password. The exposed role password was rotated.
 
+- Compact on wall-clock boundaries instead of an interval measured from
+  startup. Every deploy restarted the sink and reset the timer, so a pod that
+  rarely lived an hour never compacted at all — 532 snapshots into the lake's
+  life not one was a compaction, while `quotes` reached 1,956 Parquet files for
+  154k rows. Report the last compaction from DuckLake's snapshot log rather
+  than from process-local state, which reset to "never" on every deploy.
+- Branch catalog introspection on the backend. `information_schema` does not
+  exist under a DuckDB-file catalog and `duckdb_tables()` cannot see through a
+  Postgres attachment, so listing inlined delete tables worked in production
+  and crashed against a local prototype lake.
 - Count rows as `record_count - delete_count + inlined - inlined_deletes`.
   `MERGE INTO` writes delete files rather than rewriting data files, so live
   Parquet still contains superseded rows: `markets` was reported at 63,037 rows
