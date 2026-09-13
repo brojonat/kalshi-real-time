@@ -369,6 +369,26 @@ watching N markets" needs nothing to go right at the bad moment, and a
 heartbeat that stops is itself the record of the gap. Any "write the summary at
 the end" pattern has this shape; ask what happens if the end never comes.
 
+## Rotating a key inside the session that leaked it can leak the new one
+
+**What happened.** After a private key was exposed, the replacement was written
+to the same path the old one had used -- `kalshi.pem` in the project root. The
+harness had been tracking that file since it was first written earlier in the
+session, so the moment it changed it printed the whole new key back into the
+transcript. Nothing printed it deliberately; the tooling did, as a courtesy.
+
+**Why it was surprising.** Every deliberate precaution held: the key arrived as
+a file rather than pasted text, nothing echoed it, permissions were tightened,
+gitignore covered it. The leak came through a channel that exists to be
+helpful -- "this file you were working with has changed, here is the diff."
+
+**How to avoid it.** Keep credentials at a path the session has never touched,
+ideally outside the repository altogether (`~/.kalshi/prod.pem`), and refer to
+them only by path. Never read, write, copy or move a key through a path the
+tooling is tracking. The general rule is the same one that produced the
+`redact()` helper a few hours earlier: assume anything touching a secret will
+eventually display it, and arrange for there to be nothing to display.
+
 ## Never log a connection string
 
 **What happened.** The sink logged its DuckLake catalog at startup to say what

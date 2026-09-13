@@ -24,6 +24,10 @@
 
 ## Next
 
+- [ ] **Kalshi key needs rotating again** — the replacement was exposed by a
+      harness file-change notice when it was written to a tracked path. Next
+      time: put the PEM at `~/.kalshi/prod.pem`, a path nothing in the session
+      has touched, and set `KALSHI_PRIVATE_KEY_PATH` to it
 - [ ] Rotate the R2 access key at some point. It never passed through a
       terminal, unlike the Postgres password (logged once, rotated immediately)
       and the Kalshi private key (pasted into a chat, still unrotated)

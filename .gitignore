@@ -14,3 +14,8 @@ workdir/
 
 # A bare `go build` drops the binary here, named after the module.
 /kalshi-real-time
+
+# Key material has lived under other names here by accident. Be broad.
+*.txt.pem
+.genichro*
+.genichiro*
