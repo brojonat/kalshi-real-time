@@ -410,6 +410,28 @@ message: identical name plus zero restarts means nothing happened. The comment
 warning about this was already in `kustomization.yaml`, written by the same
 person who then walked into it -- a comment is not a mechanism.
 
+## Never put a secret on a command line, not even inside a check for secrets
+
+**What happened.** To verify whether a private key had reached the session
+transcript, the key's base64 was interpolated into a `python3 -c` string inside
+a shell command. The decode raised, and Python's traceback printed the failing
+source line -- the entire key -- into the transcript. The command whose only
+purpose was to detect exposure caused it.
+
+**Why it was surprising.** Every preceding step was careful: the key was read
+with `openssl -noout`, fingerprinted by public half only, written by a script
+that printed just the id prefix. The leak came from the error path, which no
+amount of care about the success path prevents. Interpolated values appear in
+tracebacks, in `set -x` output, in `ps`, in shell history, and in any error that
+echoes its input.
+
+**How to avoid it.** Secrets are passed by reference, never by value: an
+environment variable the child reads itself, a file path, or stdin. Never an
+argument, never string interpolation. To search for a secret without holding
+one, write the needle to a file and use `grep -c -f needle.txt` so the value
+never appears in a command. And prefer not to run the check at all -- rotating
+is cheaper than proving a negative.
+
 ## Never log a connection string
 
 **What happened.** The sink logged its DuckLake catalog at startup to say what
