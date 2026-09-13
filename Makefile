@@ -86,14 +86,9 @@ sink-run: sink-build ## Run the analytics sink against a local lake in ./lakedev
 		$(SINK_IMG) --watch --interval 10
 
 .PHONY: set-key
-set-key: ## Load a Kalshi PEM into .env and .env.prod (make set-key PEM=path/to.pem)
-	@test -n "$(PEM)" || { echo "usage: make set-key PEM=/path/to/kalshi.pem"; exit 1; }
-	@python3 -c "import base64,pathlib,sys; \
-	  b=base64.b64encode(pathlib.Path(sys.argv[1]).read_bytes()).decode(); \
-	  [ (lambda p: (p.write_text(chr(10).join([l for l in p.read_text().splitlines() \
-	      if not l.startswith('KALSHI_PRIVATE_KEY=')] + ['KALSHI_PRIVATE_KEY='+b])+chr(10)), \
-	      p.chmod(0o600)))(pathlib.Path(f)) for f in ('.env','.env.prod') ]" $(PEM)
-	@echo "KALSHI_PRIVATE_KEY updated in .env and .env.prod; now: make deploy"
+set-key: ## Load a Kalshi credential into .env and .env.prod (make set-key PEM=path ID=key-id)
+	@test -n "$(PEM)" || { echo "usage: make set-key PEM=/path/to/kalshi.pem [ID=<key-id>]"; exit 1; }
+	@python3 scripts/set-key.py "$(PEM)" "$(ID)"
 
 .PHONY: provision-lake
 provision-lake: ## Create the R2 bucket and PlanetScale catalog, write .env.prod
@@ -119,9 +114,14 @@ k8s-preview: ## Render the manifests without applying them
 	@kustomize build --load-restrictor=LoadRestrictionsNone k8s/prod | 	sed -e "s;{{DOCKER_REPO}};$(DOCKER_REPO);g" -e "s;{{IMG_TAG}};$(IMG_TAG);g"
 
 .PHONY: deploy
-deploy: docker-push ## Build, push, and apply to the cluster
+deploy: docker-push ## Build, push, apply, and restart to pick up secret changes
 	@test -f .env.prod || { echo ".env.prod is missing; see .env.example"; exit 1; }
 	kustomize build --load-restrictor=LoadRestrictionsNone k8s/prod | 	sed -e "s;{{DOCKER_REPO}};$(DOCKER_REPO);g" -e "s;{{IMG_TAG}};$(IMG_TAG);g" | 	kubectl apply -f -
+	@# The secret has a stable name (disableNameSuffixHash), so changing it does
+	@# not alter the pod template and `apply` alone starts no new pod. A deploy
+	@# that only rotates a credential is then a silent no-op: the old pod keeps
+	@# running on the old secret until something else forces a restart.
+	kubectl rollout restart deployment/kalshi-real-time
 	kubectl rollout status deployment/kalshi-real-time --timeout=300s
 
 .PHONY: k8s-status

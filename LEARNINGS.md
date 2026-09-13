@@ -389,6 +389,27 @@ tooling is tracking. The general rule is the same one that produced the
 `redact()` helper a few hours earlier: assume anything touching a secret will
 eventually display it, and arrange for there to be nothing to display.
 
+## A stable secret name makes credential deploys a silent no-op
+
+**What happened.** A new Kalshi key was written into `.env.prod`, `make deploy`
+ran, and `kubectl rollout status` reported success -- but no new pod started.
+The old one kept serving on the revoked key, and would have failed at its next
+reconnect.
+
+**Why it was surprising.** The deploy reported success because it *was*
+successful: nothing had changed. `kustomization.yaml` sets
+`disableNameSuffixHash: true` so the secret has a stable name, which means
+regenerating it leaves the Deployment's pod template byte-identical. Kubernetes
+rolls pods when the template changes, not when a secret's contents do. The
+image tag is the git hash, so an uncommitted change does not alter it either --
+two independent reasons for the same silent no-op.
+
+**How to avoid it.** `make deploy` now always runs `kubectl rollout restart`.
+Check the pod name and age after a deploy rather than trusting the rollout
+message: identical name plus zero restarts means nothing happened. The comment
+warning about this was already in `kustomization.yaml`, written by the same
+person who then walked into it -- a comment is not a mechanism.
+
 ## Never log a connection string
 
 **What happened.** The sink logged its DuckLake catalog at startup to say what
