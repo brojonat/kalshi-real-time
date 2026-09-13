@@ -192,6 +192,15 @@ All notable changes to this project are documented here. The format follows
   catalog verbatim, which for a Postgres catalog is a libpq string containing a
   live password. The exposed role password was rotated.
 
+- Give every transitioned chart element a stable id, derived from what it
+  represents rather than its index. Datastar matches un-id'd elements by
+  position, so when the order book changed shape each rect inherited a
+  neighbour's price and the CSS transition animated the swap — bars appeared to
+  collapse to zero and grow back, worst among the tallest. Over 71 production
+  frames, bars jumping >120px on a 142px-tall plot went from 12 to 0.
+  `outcomeChart` had the same bug through a sorted index, where two outcomes
+  swapping rank traded bars.
+
 - Render every timestamp as a full ISO 8601 instant in UTC. A bare `22:10:46`
   cannot say whether it is seconds or days old, which made a quiet market look
   like a broken feed. The two columns were not even in the same zone as each

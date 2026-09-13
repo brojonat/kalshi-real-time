@@ -45,10 +45,17 @@ func bookChart(bids, asks []Level) template.HTML {
 	// One rung per cent, so bar width is fixed by the price axis.
 	barW := (w - padL - padR) / 100 * 0.8
 
+	// The id is what the bar *is* -- a side and a price -- never where it
+	// happens to sit in the list. Book depth changes shape constantly, and with
+	// no id the morph matches rects by position: when one level fills, every
+	// rect after it shifts a slot and inherits a different price. The CSS
+	// transition then animates that reassignment, so a tall bar appears to
+	// collapse and regrow somewhere else. Worst at the extremes, where the
+	// largest levels sit and the reassignment travels furthest.
 	bar := func(l Level, color string, side string) {
 		top := y(l.Size)
-		fmt.Fprintf(&b, `<rect class="lvl" x="%.1f" y="%.1f" width="%.2f" height="%.1f" fill="%s" rx="1"><title>%s %.0f contracts at %.0f¢</title></rect>`,
-			x(l.Price)-barW/2, top, barW, h-padB-top, color, side, l.Size, l.Price)
+		fmt.Fprintf(&b, `<rect class="lvl" id="lvl-%s-%.0f" x="%.1f" y="%.1f" width="%.2f" height="%.1f" fill="%s" rx="1"><title>%s %.0f contracts at %.0f¢</title></rect>`,
+			side, l.Price, x(l.Price)-barW/2, top, barW, h-padB-top, color, side, l.Size, l.Price)
 	}
 	for _, l := range bids {
 		bar(l, "#22c55e", "bid")
@@ -136,9 +143,10 @@ func historyChart(samples []Sample) template.HTML {
 // categories. Sorting by probability and drawing bars is the honest shape.
 func outcomeChart(states []State) template.HTML {
 	type outcome struct {
-		label string
-		price float64
-		vol   float64
+		ticker string
+		label  string
+		price  float64
+		vol    float64
 	}
 
 	rows := make([]outcome, 0, len(states))
@@ -151,7 +159,7 @@ func outcomeChart(states []State) template.HTML {
 		if label == "" {
 			label = st.Market.Ticker
 		}
-		rows = append(rows, outcome{label, price, parseFloat(st.Ticker.Volume)})
+		rows = append(rows, outcome{st.Market.Ticker, label, price, parseFloat(st.Ticker.Volume)})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].price > rows[j].price })
 	if len(rows) > 14 {
@@ -176,8 +184,11 @@ func outcomeChart(states []State) template.HTML {
 			labelW-10, yTop+15, template.HTMLEscapeString(truncate(o.label, 30)))
 		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="#8881" rx="3"/>`,
 			labelW, yTop+2, w-labelW-padR, rowH-10)
-		fmt.Fprintf(&b, `<rect class="lvl" id="bar-%d" x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" rx="3"><title>%.0f contracts traded</title></rect>`,
-			i, labelW, yTop+2, barW, rowH-10, heatColor(o.price), o.vol)
+		// Rows are sorted by price, so the index is a rank, not an identity:
+		// two outcomes swapping places would otherwise hand each other's bars
+		// over and animate the widths across.
+		fmt.Fprintf(&b, `<rect class="lvl" id="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" rx="3"><title>%.0f contracts traded</title></rect>`,
+			elemID("bar", o.ticker), labelW, yTop+2, barW, rowH-10, heatColor(o.price), o.vol)
 		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" font-size="12" fill="currentColor">%.0f¢</text>`, w-padR+8, yTop+15, o.price)
 	}
 
@@ -272,7 +283,7 @@ func edgeChart(post *Posterior) template.HTML {
 	}
 
 	barW := math.Max((w-padL-padR)/float64(len(post.Edges))*0.7, 1.2)
-	for i, e := range post.Edges {
+	for _, e := range post.Edges {
 		top, bottom := y(e.EdgeCents), y(0)
 		if top > bottom {
 			top, bottom = bottom, top
@@ -284,8 +295,8 @@ func edgeChart(post *Posterior) template.HTML {
 		if e.EdgeCents > 0 {
 			fill, conf = "#22c55e", e.ProbMarketTooLow
 		}
-		fmt.Fprintf(&b, `<rect class="lvl" id="edge-%d" x="%.1f" y="%.1f" width="%.2f" height="%.1f" fill="%s" fill-opacity="%.2f" rx="1"><title>%s: market %.1f¢, model %.1f¢, edge %+.2f¢ (P=%.2f)</title></rect>`,
-			i, x(e.Strike)-barW/2, top, barW, math.Max(bottom-top, 0.6), fill, 0.35+0.65*conf,
+		fmt.Fprintf(&b, `<rect class="lvl" id="%s" x="%.1f" y="%.1f" width="%.2f" height="%.1f" fill="%s" fill-opacity="%.2f" rx="1"><title>%s: market %.1f¢, model %.1f¢, edge %+.2f¢ (P=%.2f)</title></rect>`,
+			elemID("edge", e.Ticker), x(e.Strike)-barW/2, top, barW, math.Max(bottom-top, 0.6), fill, 0.35+0.65*conf,
 			e.Ticker, e.Market*100, e.Model*100, e.EdgeCents, conf)
 	}
 

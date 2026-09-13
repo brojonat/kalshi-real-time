@@ -632,3 +632,33 @@ for both, and code that lists catalog tables has to branch on the backend.
 This only surfaced because a local prototype lake was used to test something
 unrelated. Production had been fine throughout; the local path, which the
 README promises works, was broken on arrival.
+
+## A CSS transition on a morphed element needs a stable id, or it animates lies
+
+**What happened.** The order book depth chart drew one `<rect class="lvl">` per
+price level with no `id`, and `.lvl` carries a `.12s` transition on `height`
+and `y`. Bars appeared to collapse to zero and grow back on every redraw,
+worst among the tallest bars at the edges of the price axis.
+
+**Why it is surprising.** Nothing was wrong with the data, the render, or the
+transition. Datastar morphs each frame into the live DOM, and elements without
+an id are matched **by position**. The book changes shape constantly: when one
+level fills, every rect after it shifts a slot and inherits a different price.
+The transition then animates that reassignment as though the bar had moved --
+so the smoother the animation, the more convincing the lie.
+
+Measured over 71 consecutive production frames (~90 bars each). Bars jumping
+more than 20px between frames: **0** keyed by id, **60** matched positionally.
+More than 120px, on a plot only 142px tall: **0** against **12**. That last
+number is the "drops to zero and grows back" the bug looked like.
+
+**How to avoid it.** Give every transitioned element an id derived from what it
+represents -- side and price here, the ticker elsewhere -- never from its index
+in a list. Beware sorted lists especially: `outcomeChart` sorted rows by price
+and keyed bars on the row index, so two outcomes swapping rank handed each
+other's bars over and animated the widths across. An index is a rank, not an
+identity.
+
+The corollary is that this class of bug is invisible to tests that check
+rendered output, and invisible to a screenshot, because every individual frame
+is correct. What is wrong is the relationship between consecutive frames.

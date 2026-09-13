@@ -233,9 +233,9 @@ func chartSVG(states []State, post *Posterior) template.HTML {
 				i, strings.Join(coords, " "), s.color)
 		}
 
-		for j, p := range s.points {
-			fmt.Fprintf(&b, `<circle id="pt-%d-%d" class="pt" cx="%.1f" cy="%.1f" r="3.5" fill="%s"><title>%s: %.0f¢</title></circle>`,
-				i, j, x(p.strike), y(p.price), s.color, p.ticker, p.price)
+		for _, p := range s.points {
+			fmt.Fprintf(&b, `<circle id="%s" class="pt" cx="%.1f" cy="%.1f" r="3.5" fill="%s"><title>%s: %.0f¢</title></circle>`,
+				elemID("pt", p.ticker), x(p.strike), y(p.price), s.color, p.ticker, p.price)
 		}
 
 		// Legend, at the position worked out before the plot was scaled.
@@ -246,6 +246,33 @@ func chartSVG(states []State, post *Posterior) template.HTML {
 
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
+}
+
+// elemID builds a DOM id that identifies what an element represents.
+//
+// Every transitioned element needs one. Datastar morphs each frame into the
+// live DOM, and without an id it matches children by position -- so when the
+// set changes shape, an element inherits a neighbour's data and the CSS
+// transition animates the swap as if it were real movement. Keying on the
+// ticker means a bar that vanished is removed rather than handed to someone
+// else, and a bar that merely changed size transitions only its size.
+//
+// Tickers carry dots (KXBTCD-26SEP1319-T76599.99); anything outside the safe
+// set becomes an underscore so the id needs no escaping wherever it is read.
+func elemID(prefix, key string) string {
+	var b strings.Builder
+	b.Grow(len(prefix) + 1 + len(key))
+	b.WriteString(prefix)
+	b.WriteByte('-')
+	for _, r := range key {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 // layOutLegend places each entry left to right, wrapping to a new line rather
