@@ -192,6 +192,18 @@ All notable changes to this project are documented here. The format follows
   catalog verbatim, which for a Postgres catalog is a libpq string containing a
   live password. The exposed role password was rotated.
 
+- Render every timestamp as a full ISO 8601 instant in UTC. A bare `22:10:46`
+  cannot say whether it is seconds or days old, which made a quiet market look
+  like a broken feed. The two columns were not even in the same zone as each
+  other: "updated" rendered in UTC while "closes" went through `Local()`, which
+  means the pod's zone in production and the developer's on a laptop. It also
+  hid real information — an LA mayoral market closing **2027-06-02** displayed
+  as "Wed 14:00", which reads as this Wednesday.
+- Lay the chart legend out from actual text width, wrapping to a new line
+  instead of colliding. The stride was a flat 150px per entry, which was fine
+  for "closes Mon 15:04" and overlapped the moment labels became full
+  timestamps.
+
 - Compact on wall-clock boundaries instead of an interval measured from
   startup. Every deploy restarted the sink and reset the timer, so a pod that
   rarely lived an hour never compacted at all — 532 snapshots into the lake's

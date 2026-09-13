@@ -226,7 +226,7 @@ func newRow(st State) Row {
 
 	updated := "never"
 	if !st.UpdatedAt.IsZero() {
-		updated = st.UpdatedAt.Format("15:04:05")
+		updated = stamp(st.UpdatedAt)
 	}
 
 	return Row{
@@ -271,7 +271,20 @@ func closeTime(raw string) string {
 	if err != nil {
 		return "--"
 	}
-	return t.Local().Format("Mon 15:04")
+	return stamp(t)
+}
+
+// stamp renders a timestamp as a full ISO 8601 instant in UTC.
+//
+// Everything shown is an instant, so everything is shown the same way. A bare
+// wall-clock time cannot say whether it is seconds or days old, which made a
+// quiet market look like a broken feed. And these were not even in the same
+// zone as each other: "updated" was rendered in UTC while "closes" went
+// through Local(), so two columns of the same table disagreed silently --
+// server-local also means the pod's zone, which is UTC in production and the
+// developer's zone on a laptop.
+func stamp(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
 }
 
 func render(name string, data any) (template.HTML, error) {

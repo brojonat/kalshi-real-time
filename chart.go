@@ -20,7 +20,15 @@ import (
 const (
 	chartW, chartH = 740.0, 300.0
 	padL, padR     = 44.0, 16.0
-	padT, padB     = 34.0, 34.0 // padT leaves room for the legend above 100c
+	padB           = 34.0
+
+	// The legend sits above the plot, and its height depends on how many lines
+	// the entries wrap onto -- full ISO 8601 close times are long enough that
+	// three expirations no longer fit on one.
+	legendLineH  = 14.0
+	legendGap    = 18.0
+	legendCharW  = 6.6 // monospace, at font-size 11
+	legendMarker = 9.0
 )
 
 // seriesColors are assigned per expiration, in the order expirations appear.
@@ -168,6 +176,18 @@ func chartSVG(states []State, post *Posterior) template.HTML {
 		return template.HTML(`<svg id="chart" viewBox="0 0 740 300" width="100%"></svg>`)
 	}
 
+	// Lay the legend out before anything else, because how many lines it takes
+	// decides where the plot can start.
+	labels := make([]string, len(series))
+	for i, s := range series {
+		labels[i] = "closes " + s.label
+		if len(s.points) < 3 {
+			labels[i] += fmt.Sprintf(" (%d)", len(s.points))
+		}
+	}
+	legendX, legendY, legendLines := layOutLegend(labels)
+	padT := 6.0 + float64(legendLines)*legendLineH
+
 	x := func(v float64) float64 { return scale(v, minStrike, maxStrike, padL, chartW-padR) }
 	y := func(v float64) float64 { return scale(v, 0, 100, chartH-padB, padT) }
 
@@ -218,18 +238,38 @@ func chartSVG(states []State, post *Posterior) template.HTML {
 				i, j, x(p.strike), y(p.price), s.color, p.ticker, p.price)
 		}
 
-		// Legend.
-		lx := padL + 8 + float64(i)*150
-		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/>`, lx, 12.0, s.color)
-		label := "closes " + s.label
-		if len(s.points) < 3 {
-			label += fmt.Sprintf(" (%d)", len(s.points))
-		}
-		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" font-size="11" fill="#888">%s</text>`, lx+9, 16.0, label)
+		// Legend, at the position worked out before the plot was scaled.
+		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/>`, legendX[i], legendY[i]-4, s.color)
+		fmt.Fprintf(&b, `<text x="%.1f" y="%.1f" font-size="11" fill="#888">%s</text>`,
+			legendX[i]+legendMarker, legendY[i], labels[i])
 	}
 
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
+}
+
+// layOutLegend places each entry left to right, wrapping to a new line rather
+// than letting entries overlap.
+//
+// The stride used to be a flat 150px per entry, which was fine while a label
+// read "closes Mon 15:04" and collided the moment close times became full ISO
+// 8601 instants. Monospace makes the width of a label arithmetic rather than a
+// guess.
+func layOutLegend(labels []string) (xs, ys []float64, lines int) {
+	xs = make([]float64, len(labels))
+	ys = make([]float64, len(labels))
+
+	right := chartW - padR
+	cx, line := padL+8, 0
+	for i, label := range labels {
+		w := legendMarker + float64(len(label))*legendCharW
+		if i > 0 && cx+w > right {
+			cx, line = padL+8, line+1
+		}
+		xs[i], ys[i] = cx, float64(line)*legendLineH+12
+		cx += w + legendGap
+	}
+	return xs, ys, line + 1
 }
 
 // writeBand draws the 95% credible region and the posterior mean.

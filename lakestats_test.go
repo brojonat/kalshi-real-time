@@ -47,3 +47,59 @@ func TestSinkReportDecodes(t *testing.T) {
 		t.Fatalf("gaps = %d, want 1", len(s.CoverageGaps))
 	}
 }
+
+// Everything the UI shows is an instant, and it shows them all the same way.
+// These used to disagree: "updated" rendered in UTC, "closes" through Local(),
+// both truncated to a wall clock. A bare 22:10:46 cannot say whether it is
+// seconds or days old, which is what made a quiet market look like a dead feed.
+func TestTimestampsAreFullISO8601(t *testing.T) {
+	instant := time.Date(2026, 9, 13, 22, 10, 46, 0, time.UTC)
+	if got, want := stamp(instant), "2026-09-13T22:10:46Z"; got != want {
+		t.Errorf("stamp() = %q, want %q", got, want)
+	}
+
+	// A non-UTC input must still render as the same instant in UTC, rather
+	// than leaking whatever zone the server happens to run in.
+	zone := time.FixedZone("PDT", -7*3600)
+	if got, want := stamp(instant.In(zone)), "2026-09-13T22:10:46Z"; got != want {
+		t.Errorf("stamp() on a shifted zone = %q, want %q", got, want)
+	}
+
+	// Close times arrive as RFC3339 strings from Kalshi and must round-trip.
+	if got, want := closeTime("2026-09-16T21:00:00Z"), "2026-09-16T21:00:00Z"; got != want {
+		t.Errorf("closeTime() = %q, want %q", got, want)
+	}
+	if got := closeTime("not a time"); got != "--" {
+		t.Errorf("closeTime(bad) = %q, want %q", got, "--")
+	}
+}
+
+// The legend used a flat 150px stride per entry, which collided as soon as
+// close times became full ISO 8601 instants -- three expirations overlapped
+// into "closes 2026-09-13T23:0...es 2026-09-14T21:0...". The invariant is that
+// two entries sharing a line never overlap, whatever the labels say.
+func TestLegendEntriesNeverOverlap(t *testing.T) {
+	for _, n := range []int{1, 2, 3, 4, 6} {
+		labels := make([]string, n)
+		for i := range labels {
+			labels[i] = "closes 2026-09-13T23:00:00Z"
+		}
+		xs, ys, lines := layOutLegend(labels)
+		if lines < 1 {
+			t.Fatalf("n=%d: lines = %d", n, lines)
+		}
+		for i := range labels {
+			end := xs[i] + legendMarker + float64(len(labels[i]))*legendCharW
+			if end > chartW-padR+0.01 {
+				t.Errorf("n=%d: entry %d runs to %.1f, past the plot edge %.1f",
+					n, i, end, chartW-padR)
+			}
+			for j := i + 1; j < len(labels); j++ {
+				if ys[i] == ys[j] && xs[j] < end {
+					t.Errorf("n=%d: entries %d and %d overlap on the same line (%.1f < %.1f)",
+						n, i, j, xs[j], end)
+				}
+			}
+		}
+	}
+}

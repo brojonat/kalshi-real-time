@@ -92,7 +92,7 @@ func (r *Renderer) lakeView() lakeData {
 	data.Have = true
 
 	age := time.Since(stats.ReportedAt)
-	data.ReportedAt = stats.ReportedAt.Local().Format("15:04:05")
+	data.ReportedAt = stamp(stats.ReportedAt)
 	data.ReportAge = humanDuration(age)
 	data.Reporting = age < reportStaleAfter
 	data.Catalog = stats.Catalog
@@ -129,7 +129,7 @@ func (r *Renderer) lakeView() lakeData {
 		}
 		if !t.Newest.IsZero() {
 			since := time.Since(t.Newest)
-			row.Newest = t.Newest.Local().Format("15:04:05")
+			row.Newest = stamp(t.Newest)
 			row.Age = humanDuration(since)
 			// quotes and coverage should always be moving; the others move only
 			// when the exchange gives them something.
@@ -179,7 +179,7 @@ func (r *Renderer) lakeView() lakeData {
 
 	for _, g := range stats.CoverageGaps {
 		data.Gaps = append(data.Gaps, lakeGapRow{
-			From: g.From.Local().Format("Mon 15:04:05"),
+			From: stamp(g.From),
 			For:  humanDuration(time.Duration(g.Seconds) * time.Second),
 		})
 	}
