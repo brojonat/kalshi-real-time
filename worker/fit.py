@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
 import time
 import traceback
@@ -130,7 +129,13 @@ def fit(job: dict) -> dict:
     mean = draws_curve.mean(axis=0)
     lo, hi = np.percentile(draws_curve, [2.5, 97.5], axis=0)
 
-    summary = az.summary(idata, var_names=["z_mu", "z_sigma", "tau"], kind="diagnostics")
+    # round_to="none" is load-bearing. az.summary rounds by default -- a true
+    # r_hat of 1.006 comes back as 1.01 -- so comparing the default output
+    # against a 1.01 threshold silently demands r_hat <= 1.005 and rejects fits
+    # that converged fine.
+    summary = az.summary(
+        idata, var_names=["z_mu", "z_sigma", "tau"], kind="diagnostics", round_to="none"
+    )
     r_hat_max = float(np.nanmax(summary["r_hat"].values))
     ess_bulk_min = float(np.nanmin(summary["ess_bulk"].values))
     divergences = int(idata.sample_stats["diverging"].values.sum())
@@ -198,28 +203,77 @@ def post(result: dict) -> None:
         headers["X-Worker-Token"] = WORKER_TOKEN
 
     url = f"{SERVER_URL}/api/posterior"
-    try:
-        r = httpx.post(url, json=result, headers=headers, timeout=30)
-    except httpx.HTTPError as exc:
-        raise PostError(f"{url}: {type(exc).__name__}: {exc}") from exc
 
-    if r.status_code >= 400:
-        raise PostError(f"{url}: HTTP {r.status_code}: {r.text.strip()[:200]}")
+    # A couple of quick retries covers a server restart without letting a
+    # fitted result sit around going stale.
+    last = ""
+    for attempt in range(3):
+        try:
+            r = httpx.post(url, json=result, headers=headers, timeout=30)
+            if r.status_code < 400:
+                return
+            last = f"HTTP {r.status_code}: {r.text.strip()[:200]}"
+        except httpx.HTTPError as exc:
+            last = f"{type(exc).__name__}: {exc}"
+        if attempt < 2:
+            time.sleep(1.0)
+
+    raise PostError(f"{url}: {last}")
+
+
+def claim(path: Path) -> Path | None:
+    """Move a job out of the inbox before working on it.
+
+    The server overwrites one file per series, so a job left in place during a
+    multi-second fit can be replaced underneath us -- and the move at the end
+    would then discard the *fresh* job unfitted. Claiming first means an
+    overwrite during a fit lands as a new inbox entry and is picked up next
+    pass, rather than being silently skipped.
+    """
+    working = WORKDIR / "working"
+    working.mkdir(parents=True, exist_ok=True)
+    target = working / path.name
+    try:
+        path.rename(target)
+    except FileNotFoundError:
+        return None  # another pass took it
+    return target
 
 
 def process(path: Path) -> None:
-    job = json.loads(path.read_text())
-    log("fitting", job_id=job["job_id"], observations=len(job["observations"]))
+    claimed = claim(path)
+    if claimed is None:
+        return
 
-    result = fit(job)
-    post(result)
+    try:
+        job = json.loads(claimed.read_text())
+        age = job_age_seconds(job)
+        log("fitting", job_id=job["job_id"], observations=len(job["observations"]),
+            data_age_s=age)
 
-    log("posted", job_id=result["job_id"], ok=result["ok"],
-        elapsed_ms=result["elapsed_ms"], r_hat_max=result["diagnostics"]["r_hat_max"])
+        result = fit(job)
+        result["data_at"] = job.get("created_at")
+        post(result)
 
-    done = WORKDIR / "done"
-    done.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(path), str(done / path.name))
+        log("posted", job_id=result["job_id"], ok=result["ok"],
+            elapsed_ms=result["elapsed_ms"], r_hat_max=result["diagnostics"]["r_hat_max"])
+    finally:
+        # Delete rather than retry. A quote ladder is time-sensitive: if the
+        # post failed the server is down, and by the time it is back a fresh
+        # job is worth more than this one. Re-fitting stale data and stamping
+        # it with the current time is the failure this whole change removes.
+        claimed.unlink(missing_ok=True)
+
+
+def job_age_seconds(job: dict) -> float | None:
+    created = job.get("created_at")
+    if not created:
+        return None
+    try:
+        then = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return round((datetime.now(timezone.utc) - then).total_seconds(), 1)
 
 
 def drain() -> int:
@@ -233,19 +287,16 @@ def drain() -> int:
             process(path)
             n += 1
         except Exception as exc:
-            # A job that cannot be posted stays put and is retried; a job that
-            # cannot be fit is quarantined so it does not block the queue.
             tb = traceback.format_exc()
             if isinstance(exc, PostError):
                 # Say what actually went wrong. Logging "post failed" and
                 # nothing else once cost a diagnostic round trip to discover
                 # the request was reaching an unrelated server on the same port.
-                log("post failed, leaving job for retry", job=path.name, error=str(exc))
+                log("post failed, dropping result", job=path.name, error=str(exc))
                 continue
             failed = WORKDIR / "failed"
             failed.mkdir(parents=True, exist_ok=True)
             (failed / (path.name + ".error")).write_text(tb)
-            shutil.move(str(path), str(failed / path.name))
             log("job failed", job=path.name, error=tb.strip().splitlines()[-1])
     return n
 
@@ -259,6 +310,16 @@ def main() -> int:
 
     if args.once:
         return 0 if drain() >= 0 else 1
+
+    # A crash mid-fit orphans a claim. Nothing reads working/, so a leftover is
+    # harmless, but clearing it keeps the volume from growing across restarts.
+    working = WORKDIR / "working"
+    if working.is_dir():
+        orphans = list(working.glob("*.json"))
+        for path in orphans:
+            path.unlink(missing_ok=True)
+        if orphans:
+            log("cleared orphaned claims", count=len(orphans))
 
     log("worker started", workdir=str(WORKDIR), server=SERVER_URL,
         draws=DRAWS, tune=TUNE, chains=CHAINS)

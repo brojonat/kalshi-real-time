@@ -61,6 +61,21 @@ All notable changes to this project are documented here. The format follows
   localhost. A watcher rather than a CronJob, because PyTensor's ~19s compile
   amortises across a process lifetime.
 
+### Fixed (sidecar)
+
+- Write one job file per series, overwritten, instead of one per cycle.
+  Timestamped names let jobs queue up whenever the worker was slow, and it would
+  then fit stale ladders and post each stamped with the current time.
+- Claim a job by renaming it into `working/` before fitting. A server overwrite
+  landing during a multi-second fit previously caused the fresh job to be moved
+  aside unfitted, silently skipping a cycle.
+- Pass `round_to="none"` to `az.summary`. It rounds by default, so a true r̂ of
+  1.006 arrived as 1.01 and failed a `< 1.01` gate — the convergence check was
+  twice as strict as intended.
+- Raise the minimum ladder size to 20 strikes. Three parameters on eight noisy
+  points is weakly identified and the fit is rejected anyway.
+- Log every convergence gate on intake, so a rejected fit says which one failed.
+
 ### Changed
 
 - Replace the embedded NATS broker and per-connection KV watchers with a plain

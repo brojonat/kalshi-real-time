@@ -296,6 +296,41 @@ own handler is the tell. `lsof -nP -iTCP:8080 -sTCP:LISTEN` names the process.
 This cannot happen in the pod, where the sidecar shares a network namespace
 with one server.
 
+## arviz rounds r-hat before you compare it
+
+**What happened.** Every fit came back rejected with `r_hat_max` reported as
+exactly `1.01`, three times running -- a suspiciously round number from a
+statistic printed to four decimals.
+
+**Why it was surprising.** `az.summary()` rounds its output by default, and the
+knob that controls it (`round_to`) defaults to `None`, which means "use the
+rcParam" rather than "do not round". A true r-hat of 1.006 comes back as 1.01,
+so comparing the default output against a `< 1.01` threshold silently demands
+r-hat <= 1.005 -- twice as strict as intended, rejecting fits that converged.
+
+**How to avoid it.** Pass `round_to="none"` whenever a summary feeds a
+comparison rather than a human. Verify with
+`az.summary(d)['r_hat'].values` against
+`az.summary(d, round_to='none')['r_hat'].values` -- one prints `[1.]` and the
+other `[1.00226731]`.
+
+## A timestamped job name is a queue you did not mean to build
+
+**What happened.** Jobs were written as `<series>-<unix>.json`. Whenever the
+worker was slow or restarting they accumulated, and it would later fit every
+stale ladder in sequence -- each stamped `fitted_at: now` and posted as
+current. The staleness note on the page would cheerfully report a
+thirty-minute-old ladder as "fitted 2s ago".
+
+**Why it was surprising.** Unique filenames look like plain hygiene. They
+quietly turn a directory into an unbounded work queue, which is the wrong data
+structure for anything time-sensitive: only the newest job has any value.
+
+**How to avoid it.** One file per subject, overwritten. A backlog then cannot
+form. And claim the file -- rename it into `working/` -- *before* the long
+operation, or an overwrite landing mid-fit gets moved aside unfitted at the
+end and that cycle is silently skipped.
+
 ## Wrapping http.ResponseWriter breaks SSE
 
 **What happened.** Not hit here, because this app's only middleware is a

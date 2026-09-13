@@ -85,14 +85,15 @@ func TestJobWriterSkipsNonLadderSeries(t *testing.T) {
 		}
 	}
 
-	// A real ladder, and a categorical series with the same number of markets.
-	for i := range 12 {
+	// A real ladder above the minimum strike count, and a categorical series
+	// of the same size that must still be skipped.
+	for i := range 24 {
 		tk := "KXBTCD-26SEP1300-T" + itoa(60000+i*100) + ".99"
 		r.states[tk] = live(tk, "KXBTCD", "2026-09-13T21:00:00Z")
 
 		// Real categorical tickers end in a letters-only code, which is what
 		// makes strikeOf reject them.
-		name := "KXPRESNOMD-28-" + candidates[i]
+		name := "KXPRESNOMD-28-" + candidates[i%len(candidates)] + strings.Repeat("X", i/len(candidates))
 		r.states[name] = live(name, "KXPRESNOMD", "2028-11-07T05:00:00Z")
 	}
 
@@ -106,6 +107,19 @@ func TestJobWriterSkipsNonLadderSeries(t *testing.T) {
 		t.Fatalf("found %d job files, want 1", len(files))
 	}
 
+	// Writing again must replace the pending job, not queue a second one.
+	// Accumulated jobs would be fitted in sequence and each posted as current.
+	if n := w.writeAll(); n != 1 {
+		t.Fatalf("second pass wrote %d jobs, want 1", n)
+	}
+	again, _ := filepath.Glob(filepath.Join(dir, "in", "*.json"))
+	if len(again) != 1 {
+		t.Fatalf("after two passes there are %d job files, want 1 (overwritten)", len(again))
+	}
+	if again[0] != files[0] {
+		t.Fatalf("job path changed between passes: %s then %s", files[0], again[0])
+	}
+
 	raw, err := os.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +131,8 @@ func TestJobWriterSkipsNonLadderSeries(t *testing.T) {
 	if j.Series != "KXBTCD" {
 		t.Errorf("job series = %q, want KXBTCD", j.Series)
 	}
-	if len(j.Observations) != 12 {
-		t.Errorf("job carries %d observations, want 12", len(j.Observations))
+	if len(j.Observations) != 24 {
+		t.Errorf("job carries %d observations, want 24", len(j.Observations))
 	}
 	// Strikes must be ascending: the worker relies on the ordering it is given
 	// only for readability, but a scrambled ladder here means strikeOf broke.

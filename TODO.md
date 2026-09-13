@@ -34,6 +34,13 @@
       ladders is the more interesting object
 - [ ] The lognormal is a placeholder. It underprices tails relative to the
       market — visible as sign structure in the residual chart
+- [ ] **The model does not reliably converge on live ladders.** r̂ lands around
+      1.012–1.026 with 0 divergences and ESS ~300, so it is chains disagreeing
+      rather than bad geometry. Prime suspect is `tau`, the extra-noise term:
+      when a ladder is internally consistent it collapses toward zero and
+      HalfNormal(0.02) near the boundary is hard to sample. Try a non-centred
+      tau, or a lower bound, before adding draws. A full ~190-strike ladder does
+      converge cleanly (r̂ 1.000), so this bites hardest when liquidity is thin
 
 - [ ] Refresh the watchlist on a cadence. It is selected once at boot and never
       updated, so daily contracts (KXBTCD, KXETHD, ...) expire and the app

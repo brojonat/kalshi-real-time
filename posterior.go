@@ -115,7 +115,14 @@ type JobWriter struct {
 func NewJobWriter(r *Renderer, dir string, every time.Duration) *JobWriter {
 	// Fewer strikes than this cannot pin down a distribution, and a series of
 	// named outcomes (candidates, teams) has no strikes at all.
-	return &JobWriter{renderer: r, dir: dir, every: every, minObs: 8}
+	//
+	// Twenty rather than eight, from watching it fail: three parameters fitted
+	// to eight noisy points is weakly identified -- sigma and the extra noise
+	// term trade off along a ridge -- and NUTS reports r_hat around 1.02 rather
+	// than converging. The same model on a full ladder of ~190 strikes returns
+	// r_hat 1.000 with no divergences. A thin ladder is not a fit worth
+	// showing, so it is better not to queue the work at all.
+	return &JobWriter{renderer: r, dir: dir, every: every, minObs: envInt("POSTERIOR_MIN_STRIKES", 20)}
 }
 
 // Run writes one job per ladder series, forever.
@@ -167,6 +174,7 @@ type job struct {
 	JobID        string           `json:"job_id"`
 	Series       string           `json:"series"`
 	CloseTime    string           `json:"close_time"`
+	CreatedAt    time.Time        `json:"created_at"`
 	Observations []jobObservation `json:"observations"`
 }
 
@@ -223,6 +231,7 @@ func (w *JobWriter) write(series string) error {
 		JobID:        fmt.Sprintf("%s-%d", series, time.Now().Unix()),
 		Series:       series,
 		CloseTime:    best,
+		CreatedAt:    time.Now().UTC(),
 		Observations: obs,
 	}
 	body, err := json.Marshal(j)
@@ -240,8 +249,13 @@ func (w *JobWriter) write(series string) error {
 
 	// Write then rename: the worker polls this directory, and a partially
 	// written file would be picked up and fail to parse.
-	tmp := filepath.Join(inDir, "."+j.JobID+".tmp")
-	final := filepath.Join(inDir, j.JobID+".json")
+	// One file per series, overwritten -- not one per tick. Timestamped names
+	// let jobs accumulate whenever the worker is slow or restarting, and the
+	// worker would then fit a queue of stale ladders in sequence and post each
+	// as if it were current. With a stable name a backlog cannot form: the
+	// directory holds at most one pending job per series, always the freshest.
+	tmp := filepath.Join(inDir, "."+series+".tmp")
+	final := filepath.Join(inDir, series+".json")
 	if err := os.WriteFile(tmp, body, 0o644); err != nil {
 		return fmt.Errorf("writing job: %w", err)
 	}
@@ -289,10 +303,14 @@ func (a *App) handlePosterior(token string) http.Handler {
 		}
 
 		a.renderer.PutPosterior(&p)
+		// Every gate the worker applied, so a rejected fit says which one failed
+		// rather than just that it did.
 		a.logger.Info("posterior accepted",
 			"series", p.Series, "ok", p.OK, "model", p.Model,
 			"elapsed_ms", p.ElapsedMs, "r_hat_max", p.Diagnostic.RHatMax,
-			"divergences", p.Diagnostic.Divergences, "points", len(p.Curve))
+			"divergences", p.Diagnostic.Divergences,
+			"ess_bulk_min", p.Diagnostic.ESSBulkMin,
+			"observations", p.Diagnostic.Observations, "points", len(p.Curve))
 
 		w.WriteHeader(http.StatusNoContent)
 	})
