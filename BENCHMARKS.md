@@ -101,6 +101,13 @@ Measured by subscribing directly and counting, outside this program.
 | `ticker`, unfiltered | **531 msg/s** | 3,947 markets, 10,649 messages in 20.1 s |
 | `ticker`, per market | ~1 msg/s | Busiest single market: 19 messages in 20 s |
 | `orderbook_delta`, 60 markets | **6 msg/s** | 2.3 KiB/s |
+| `trade`, unfiltered | **266 msg/s** | 11,983 trades in 45.1 s, 93 KiB/s |
+| `trade`, 454-market watchlist | **3.2 msg/s** | 190 trades in 60.2 s, 1.1 KiB/s |
+
+The `trade` channel is **84x** cheaper filtered than unfiltered, the same
+shape as `ticker` and for the same reason. At 3.2/s it costs about as much as
+the order book, which is what made it affordable to archive every execution
+rather than sample them.
 
 **The whole channel is three orders of magnitude busier than any one market.**
 Passing `market_tickers` in the subscribe command moves the filter server-side —

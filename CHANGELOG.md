@@ -106,6 +106,17 @@ All notable changes to this project are documented here. The format follows
   settled market stays in Kalshi's listing for about two days and would
   otherwise be recorded repeatedly.
 
+- `trades` archive. Subscribes to the `trade` channel and records every
+  execution with its aggressor side, book side, block flag and Kalshi trade id.
+  This is the one signal that cannot be reconstructed from anything else the
+  archive holds: a quote says what the book offered and a candle reduces a
+  minute of executions to a volume number, discarding direction. Measured
+  before building, per the plan — 3.2 trades/s across the 454-market watchlist
+  against 266/s unfiltered, so filtering server-side is what makes recording
+  every fill affordable.
+- Quote identifiers in the sink's generated SQL. The new `contracts` column was
+  nearly named `count`, which would have been parsed as a function call.
+
 - Archive dashboard at `/lake`. Row counts, freshness, file and byte totals,
   spool pressure and coverage gaps, on the same SSE stream as every other page.
   The server holds no lake credentials by design, so the sink writes a report

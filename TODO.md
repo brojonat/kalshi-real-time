@@ -4,10 +4,12 @@
 
 Nothing here can be backfilled, so every day it is not running is lost.
 
-- [ ] **`trades` channel.** Individual fills with aggressor side. The one signal
-      that cannot be reconstructed from anything else — candles reduce a minute
-      of executions to a volume number. Subscribe, measure the volume, then add
-      the table
+- [x] **`trades` channel.** Subscribed, measured (3.2/s filtered vs 266/s
+      unfiltered), and archived with aggressor side, block flag and trade_id.
+- [ ] Recent-trades feed on the market page, now that the channel is in
+- [ ] Reconcile `trades` against `quotes`: a fill outside the quoted spread at
+      that instant means one of the two feeds is misordered, and the archive is
+      now able to answer that
 - [ ] **`books` snapshots.** Needs a cadence decision first; 60s is a guess.
       The right number depends on whether depth matters at the second or the
       minute scale

@@ -78,6 +78,32 @@ type Ticker struct {
 
 func (t Ticker) Market() string { return t.MarketTicker }
 
+// Trade is one execution off the `trade` channel.
+//
+// This is the only thing on the feed that says who crossed the spread. A quote
+// says what the book offered and a candle says a minute's volume; neither can
+// tell you that a taker lifted the ask rather than hitting the bid, and that
+// is not reconstructable after the fact at any price. Hence the archive.
+//
+// TakerSide is yes/no, TakerBookSide is which side of the book was consumed,
+// and IsBlockTrade marks a negotiated print rather than one that crossed the
+// open book -- a block does not carry the same information about urgency and
+// wants to be separable at query time.
+type Trade struct {
+	TradeID          string `json:"trade_id"`
+	MarketTicker     string `json:"market_ticker"`
+	YesPrice         string `json:"yes_price_dollars"`
+	NoPrice          string `json:"no_price_dollars"`
+	Count            string `json:"count_fp"`
+	TakerSide        string `json:"taker_side"`
+	TakerOutcomeSide string `json:"taker_outcome_side"`
+	TakerBookSide    string `json:"taker_book_side"`
+	IsBlockTrade     bool   `json:"is_block_trade"`
+	TsMs             int64  `json:"ts_ms"`
+}
+
+func (t Trade) Market() string { return t.MarketTicker }
+
 // Market is the subset of the REST market object this project uses. The
 // dashboard needs the first few fields; the rest exist for the archive, where
 // the settlement fields are the labels everything else is trained against.
@@ -397,14 +423,14 @@ func (c *Client) streamOnce(ctx context.Context, tickers []string, emit func(Eve
 		conn.Close()
 	}()
 
-	// One subscribe covers both channels. The order book is far cheaper than it
+	// One subscribe covers all three channels. The order book is far cheaper than it
 	// looks -- about 6 messages a second across 60 markets -- because deltas
 	// carry a single price level rather than a whole book.
 	sub := map[string]any{
 		"id":  1,
 		"cmd": "subscribe",
 		"params": map[string]any{
-			"channels":       []string{"ticker", "orderbook_delta"},
+			"channels":       []string{"ticker", "orderbook_delta", "trade"},
 			"market_tickers": tickers,
 		},
 	}
@@ -435,6 +461,13 @@ func (c *Client) streamOnce(ctx context.Context, tickers []string, emit func(Eve
 			var t Ticker
 			if err := json.Unmarshal(msg.Msg, &t); err != nil {
 				c.logger.Warn("decoding ticker", "error", err)
+				continue
+			}
+			emit(t)
+		case "trade":
+			var t Trade
+			if err := json.Unmarshal(msg.Msg, &t); err != nil {
+				c.logger.Warn("decoding trade", "error", err)
 				continue
 			}
 			emit(t)

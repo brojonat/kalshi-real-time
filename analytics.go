@@ -35,6 +35,32 @@ type quoteRow struct {
 	DollarVolume int64     `json:"dollar_volume"`
 }
 
+// tradeRow is one execution, as observed.
+//
+// Unlike quotes, trades are not deduplicated and not sampled: every message is
+// a distinct event with its own id, and dropping one loses information that
+// nothing else carries. A quote says what the book offered; only this says
+// somebody crossed the spread, in which direction, and how much.
+//
+// ExchangeTS is Kalshi's millisecond stamp and ObservedAt is ours. Keeping both
+// is the point -- the difference between them is a measurement of the feed
+// itself, and it exists only because something was watching.
+type tradeRow struct {
+	ExchangeTS       time.Time `json:"exchange_ts"`
+	ObservedAt       time.Time `json:"observed_at"`
+	Day              string    `json:"day"`
+	Series           string    `json:"series"`
+	Ticker           string    `json:"ticker"`
+	TradeID          string    `json:"trade_id"`
+	YesPrice         float64   `json:"yes_price"`
+	NoPrice          float64   `json:"no_price"`
+	Contracts        float64   `json:"contracts"`
+	TakerSide        string    `json:"taker_side"`
+	TakerOutcomeSide string    `json:"taker_outcome_side"`
+	TakerBookSide    string    `json:"taker_book_side"`
+	IsBlockTrade     bool      `json:"is_block_trade"`
+}
+
 // coverageRow is a heartbeat, not a session.
 //
 // Without coverage, "no quotes for this market" is ambiguous -- a quiet market
@@ -96,8 +122,11 @@ func (r *Recorder) Run(ctx context.Context, bus *Bus) {
 		case <-ctx.Done():
 			return
 		case e := <-events:
-			if q, ok := e.(Ticker); ok {
-				r.record(q)
+			switch v := e.(type) {
+			case Ticker:
+				r.record(v)
+			case Trade:
+				r.recordTrade(v)
 			}
 		}
 	}
@@ -149,6 +178,42 @@ func (r *Recorder) record(q Ticker) {
 		Volume:       key.volume,
 		OpenInterest: key.oi,
 		DollarVolume: key.dollarVolume,
+	})
+}
+
+// recordTrade spools an execution.
+//
+// No dedupe key and no change detection, deliberately: two trades can be
+// identical in every field a quote would compare on -- same price, same size,
+// same millisecond -- and still be two separate fills. `trade_id` is what
+// distinguishes them, and it is carried so a replay after a reconnect can be
+// resolved at query time rather than guessed at here.
+func (r *Recorder) recordTrade(t Trade) {
+	series, known := r.seriesOf(t.MarketTicker)
+	if !known {
+		return
+	}
+
+	now := time.Now().UTC()
+	exchange := now
+	if t.TsMs > 0 {
+		exchange = time.UnixMilli(t.TsMs).UTC()
+	}
+
+	r.spool.Append("trades", tradeRow{
+		ExchangeTS:       exchange,
+		ObservedAt:       now,
+		Day:              now.Format("2006-01-02"),
+		Series:           series,
+		Ticker:           t.MarketTicker,
+		TradeID:          t.TradeID,
+		YesPrice:         parseFloat(t.YesPrice),
+		NoPrice:          parseFloat(t.NoPrice),
+		Contracts:        parseFloat(t.Count),
+		TakerSide:        t.TakerSide,
+		TakerOutcomeSide: t.TakerOutcomeSide,
+		TakerBookSide:    t.TakerBookSide,
+		IsBlockTrade:     t.IsBlockTrade,
 	})
 }
 

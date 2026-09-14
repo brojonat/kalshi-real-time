@@ -128,6 +128,47 @@ CREATE TABLE posteriors (
 );
 ```
 
+```sql
+-- Every execution, as observed. The one thing a candle cannot give you.
+CREATE TABLE trades (
+    exchange_ts        TIMESTAMP NOT NULL,   -- Kalshi's ts_ms
+    observed_at        TIMESTAMP NOT NULL,
+    day                DATE NOT NULL,
+    series             VARCHAR NOT NULL,
+    ticker             VARCHAR NOT NULL,
+    trade_id           VARCHAR NOT NULL,     -- Kalshi's uuid, for replay resolution
+    yes_price          DECIMAL(6,4),
+    no_price           DECIMAL(6,4),
+    contracts          DECIMAL(18,2),
+    taker_side         VARCHAR,              -- yes | no: who crossed
+    taker_outcome_side VARCHAR,
+    taker_book_side    VARCHAR,              -- bid | ask: which side was consumed
+    is_block_trade     BOOLEAN               -- negotiated, not off the open book
+);
+```
+
+### Why `trades` is the most valuable table here
+
+A quote says what the book *offered*. A settlement says how it *ended*. Only a
+trade says somebody crossed the spread, in which direction, and how big — and
+Kalshi's candles reduce a minute of that to a single volume number, discarding
+the direction entirely. That is the difference between "500 contracts traded"
+and "500 contracts were *lifted*", and no amount of OHLC gets you back to it.
+
+Measured in the first minutes of recording: `KXBTCD` ran 49.1% yes-aggressor
+across 84 fills, which is what a liquid two-sided market looks like, while a
+baseball market ran **99.8% yes-aggressor across 12,121 contracts**. Both are
+invisible in a candle.
+
+`contracts`, not `count`: the column would otherwise be parsed as a function
+call wherever the name is not quoted.
+
+Append-only, never deduplicated on content. Two fills can agree on price, size
+and millisecond and still be two separate trades — `trade_id` is what tells
+them apart. It is stored rather than enforced as a merge key so that a replay
+after a reconnect can be resolved at query time, instead of paying a file
+rewrite on every batch to defend against something that may never happen.
+
 ### Why `coverage` earns its place, and why heartbeats
 
 The ingest reconnects every 15 minutes by design and on every error. During a
@@ -148,6 +189,13 @@ found.
 `exchange_ts` is Kalshi's stamp; `observed_at` is ours. The difference is feed
 latency from our vantage point, which nobody else can measure for us. It also
 makes gaps and reordering visible instead of silently smoothed away.
+
+It is not *pure* latency, and the trades feed makes that obvious: the median
+`observed_at - exchange_ts` is **-48ms**, so our clock reads behind Kalshi's by
+about that much and some rows appear to arrive before they were stamped. The
+range measured was -51ms to +159ms. Storing both stamps is what lets the offset
+be estimated and removed later; storing only the difference would have baked a
+clock-skew constant into the archive forever.
 
 ## Partitioning: `(day, series)`, not `(day, ticker)`
 
@@ -245,7 +293,7 @@ Derived from measurements on the live feed:
 | --- | ---: | --- |
 | `quotes` | ~2.6M | 62 ticker events/s for 464 markets, deduped on change |
 | `books` | ~670k | 464 markets x 1 snapshot/min |
-| `trades` | unknown | the `trade` channel is not yet subscribed — measure first |
+| `trades` | ~273k | 3.16 trades/s measured across the 454-market watchlist |
 | `settlements` | ~2.5k per series | one per settled market |
 | `coverage` | ~100 | one row per connection, ~96/day at 15-minute resync |
 

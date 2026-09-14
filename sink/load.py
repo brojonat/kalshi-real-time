@@ -49,6 +49,19 @@ TABLES = {
             yes_bid_size DECIMAL(18,2), yes_ask_size DECIMAL(18,2),
             last_price DECIMAL(6,4), volume DECIMAL(18,2),
             open_interest DECIMAL(18,2), dollar_volume BIGINT)""",
+    # Executions. Append-only and never deduplicated on content: two fills can
+    # agree on price, size and millisecond and still be two trades, which is
+    # what trade_id is for. It is carried rather than enforced as a key so a
+    # replay after a reconnect can be resolved at query time -- MERGE here would
+    # cost a rewrite per batch to defend against something that may never happen.
+    "trades": """
+        CREATE TABLE IF NOT EXISTS lake.trades (
+            exchange_ts TIMESTAMP NOT NULL, observed_at TIMESTAMP NOT NULL,
+            day DATE NOT NULL, series VARCHAR NOT NULL, ticker VARCHAR NOT NULL,
+            trade_id VARCHAR NOT NULL,
+            yes_price DECIMAL(6,4), no_price DECIMAL(6,4), contracts DECIMAL(18,2),
+            taker_side VARCHAR, taker_outcome_side VARCHAR,
+            taker_book_side VARCHAR, is_block_trade BOOLEAN)""",
     "coverage": """
         CREATE TABLE IF NOT EXISTS lake.coverage (
             observed_at TIMESTAMP NOT NULL, day DATE NOT NULL,
@@ -70,7 +83,7 @@ TABLES = {
             open_time TIMESTAMP, close_time TIMESTAMP, expiration_time TIMESTAMP,
             captured_at TIMESTAMP NOT NULL)""",
 }
-PARTITIONS = {"quotes": "day, series", "coverage": "day",
+PARTITIONS = {"quotes": "day, series", "trades": "day, series", "coverage": "day",
               "settlements": "series", "markets": "series"}
 
 # Facts are appended; dimensions are upserted on a key. A market settles once,
@@ -81,7 +94,7 @@ MERGE_KEY = {"settlements": "ticker", "markets": "ticker"}
 
 # The timestamp column that says how fresh a table is.
 NEWEST_COL = {
-    "quotes": "observed_at", "coverage": "observed_at",
+    "quotes": "observed_at", "trades": "observed_at", "coverage": "observed_at",
     "settlements": "captured_at", "markets": "captured_at",
 }
 
@@ -213,7 +226,10 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
         return 0, 0
 
     columns = [c[1] for c in db.execute(f"PRAGMA table_info('lake.{table}')").fetchall()]
-    select = ", ".join(columns)
+    # Quote the identifiers: a column named for a SQL function (`count`) would
+    # otherwise be parsed as a call, and the failure is a syntax error a long
+    # way from the schema that caused it.
+    select = ", ".join(f'"{c}"' for c in columns)
     files = ", ".join(f"'{p}'" for p in fresh)
     src = (f"read_json_auto([{files}], format='newline_delimited', "
            "union_by_name=true, filename=true)")
@@ -238,8 +254,8 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
                 f"QUALIFY row_number() OVER (PARTITION BY {key} "
                 f"ORDER BY captured_at DESC) = 1)"
             )
-            sets = ", ".join(f"{c} = s.{c}" for c in columns if c != key)
-            values = ", ".join(f"s.{c}" for c in columns)
+            sets = ", ".join(f'"{c}" = s."{c}"' for c in columns if c != key)
+            values = ", ".join(f's."{c}"' for c in columns)
             db.execute(f"""
                 MERGE INTO lake.{table} AS t USING {deduped} AS s
                 ON t.{key} = s.{key}
