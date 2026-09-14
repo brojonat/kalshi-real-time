@@ -106,6 +106,19 @@ All notable changes to this project are documented here. The format follows
   settled market stays in Kalshi's listing for about two days and would
   otherwise be recorded repeatedly.
 
+- Declare the JSON schema when loading a batch instead of letting DuckDB infer
+  it. `read_json_auto` samples the first 20,480 rows and locks in types *and*
+  timestamp formats, so once a `markets` harvest grew past ~21k rows a valid
+  value beyond the sample failed the whole batch, retrying forever and pinning
+  27MB in the spool. The destination table already declares the types, so they
+  are now passed to `read_json` directly.
+- Write a lake report at sink startup, before the first drain. The workdir is an
+  `emptyDir` that starts empty on every deploy, so `/lake` claimed the sink had
+  never run until the first report landed — and a large backlog can hold the
+  first drain open for minutes, which is exactly when someone looks.
+- Keep three lines of a failed load's error rather than one. DuckDB puts the
+  summary on the first line and the actionable half underneath.
+
 - `trades` archive. Subscribes to the `trade` channel and records every
   execution with its aggressor side, book side, block flag and Kalshi trade id.
   This is the one signal that cannot be reconstructed from anything else the

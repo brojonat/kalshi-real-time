@@ -225,14 +225,26 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
     if not fresh:
         return 0, 0
 
-    columns = [c[1] for c in db.execute(f"PRAGMA table_info('lake.{table}')").fetchall()]
+    info = db.execute(f"PRAGMA table_info('lake.{table}')").fetchall()
+    columns = [c[1] for c in info]
     # Quote the identifiers: a column named for a SQL function (`count`) would
     # otherwise be parsed as a call, and the failure is a syntax error a long
     # way from the schema that caused it.
     select = ", ".join(f'"{c}"' for c in columns)
     files = ", ".join(f"'{p}'" for p in fresh)
-    src = (f"read_json_auto([{files}], format='newline_delimited', "
-           "union_by_name=true, filename=true)")
+
+    # Declare the columns instead of letting DuckDB infer them.
+    #
+    # read_json_auto samples the first 20,480 rows and fixes the types from
+    # that. Once a markets batch grew past ~21k rows -- which happened the day
+    # the watchlist went to 22 series -- a value beyond the sample no longer
+    # matched the inferred type and the whole batch failed, retrying forever
+    # and pinning itself in the spool. The schema is not a mystery: it is the
+    # table we are about to insert into, so read it with those types and let
+    # inference play no part.
+    spec = ", ".join(f"'{c[1]}': '{c[2]}'" for c in info)
+    src = (f"read_json([{files}], format='newline_delimited', "
+           f"columns={{{spec}}}, filename=true)")
     key = MERGE_KEY.get(table)
 
     # Data and ledger in one transaction: verified that a DuckLake transaction
@@ -323,8 +335,14 @@ def drain(db) -> int:
             # traceback: DuckDB parser and conversion errors end with a caret
             # pointing into the echoed SQL, so this used to log `error: "^"`
             # and say nothing at all about what went wrong.
+            # Keep a few lines, not one. DuckDB puts the useful half of a JSON
+            # error on the line *after* the summary -- the first version of
+            # this logged the caret from the echoed SQL and said nothing, and
+            # the second truncated away "Try increasing 'sample_size'", which
+            # was the entire diagnosis.
+            detail = " | ".join(str(exc).strip().splitlines()[:3])
             log("load failed, will retry", table=table, batches=len(batches),
-                error=f"{type(exc).__name__}: {str(exc).strip().splitlines()[0]}")
+                error=f"{type(exc).__name__}: {detail[:400]}")
     return total
 
 
@@ -634,8 +652,17 @@ def main() -> int:
     # means whichever pod is alive at the boundary does the work, and restarts
     # cannot push it back. Starting from the current bucket rather than from
     # zero keeps a deploy from compacting on the way up.
+    # Report before draining anything. The workdir is an emptyDir that starts
+    # empty on every deploy, so until the first report lands the dashboard says
+    # the sink has never run -- and a large backlog can hold the first drain
+    # open for minutes, which is exactly when someone goes looking at it.
+    try:
+        report(lake_stats(db))
+    except Exception as exc:  # noqa: BLE001 - never block startup on this
+        log("initial lake stats failed", level="ERROR", error=str(exc)[:200])
+
     last_bucket = compact_bucket()
-    last_report = 0.0
+    last_report = time.monotonic()
     while True:
         drain(db)
         if compact_bucket() != last_bucket:

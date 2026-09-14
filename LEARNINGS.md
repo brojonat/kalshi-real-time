@@ -710,3 +710,43 @@ pointing into it. Taking the last line of the traceback logged
 `"error": "                    ^"` -- a failure report containing no
 information whatsoever, which cost a debugging cycle to see past. Log
 `f"{type(exc).__name__}: {str(exc).splitlines()[0]}"` instead.
+
+## read_json_auto infers types from the first 20,480 rows, and then insists
+
+**What happened.** The `markets` batch started failing with `JSON transform
+error ... in line 21104` and retried forever, pinning 27MB in the spool and
+blocking the dimension table. It began the day the watchlist went from 13 to 22
+series, which pushed a harvest batch past ~21k rows for the first time.
+
+**Why it is surprising.** The data was fine and every value was individually
+valid — `try_cast(open_time AS TIMESTAMP)` returned non-null for all 71,843
+rows. The problem is that `read_json_auto` samples the first 20,480 rows,
+infers not just a *type* but a timestamp *format*, and then fails on anything
+past the sample that does not match. Inferring over the whole file
+(`sample_size=-1`) types `open_time` as VARCHAR; inferring over the default
+sample types it TIMESTAMP. Same file, different answer, depending only on how
+much of it was looked at.
+
+So the bug is latent in any dataset where a rare shape sits beyond row 20,480 —
+it appears when a batch grows, not when the data changes, which is what made it
+show up on a deploy that only touched a config list.
+
+**How to avoid it.** Do not infer a schema you already have. The sink now
+passes `columns={...}` built from `PRAGMA table_info` of the destination table,
+so `read_json` casts to the types being inserted into and inference plays no
+part. Verified against the real 71,843-row batch that had been failing.
+
+Worth noting what did *not* reproduce it: synthetic fixtures with an integer
+strike widening to a float past the sample, and with second-precision
+timestamps followed by a microsecond one, both load fine under the old path.
+The minimal trigger was never isolated — the fix is justified by the real batch
+loading, not by a reduction.
+
+## Truncating an error message can throw away the diagnosis
+
+This log line has now been wrong twice. First it used
+`traceback.format_exc().splitlines()[-1]`, which for a DuckDB parser error is
+the caret under the echoed SQL: `"error": "^"`. Fixing that to the exception's
+*first* line then discarded `Try increasing 'sample_size'`, which was the entire
+diagnosis of the bug above — DuckDB puts the summary on line one and the
+actionable half underneath. It now keeps the first three lines.
