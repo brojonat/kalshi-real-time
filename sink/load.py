@@ -616,9 +616,15 @@ def report(stats: dict) -> None:
 
     Write then rename, because the reader polls and a half-written file would
     parse as corrupt.
+
+    The directory is created here rather than assumed. Both containers start at
+    once and it is the server that creates the workdir, so the sink's first
+    report -- the one that exists precisely so the dashboard is not blank right
+    after a deploy -- lost that race and failed on every startup.
     """
     path = WORKDIR / "lake-stats.json"
     tmp = path.with_suffix(".tmp")
+    WORKDIR.mkdir(parents=True, exist_ok=True)
     try:
         tmp.write_text(json.dumps(stats))
         tmp.replace(path)

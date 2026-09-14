@@ -112,6 +112,10 @@ All notable changes to this project are documented here. The format follows
   value beyond the sample failed the whole batch, retrying forever and pinning
   27MB in the spool. The destination table already declares the types, so they
   are now passed to `read_json` directly.
+- Create the workdir in the sink rather than assuming the server made it. Both
+  containers start at once, so the sink's startup report lost the race and
+  failed with `No such file or directory` on every deploy — defeating the point
+  of reporting early.
 - Write a lake report at sink startup, before the first drain. The workdir is an
   `emptyDir` that starts empty on every deploy, so `/lake` claimed the sink had
   never run until the first report landed — and a large backlog can hold the
