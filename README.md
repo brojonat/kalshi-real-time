@@ -8,6 +8,38 @@ cp .env.example .env      # fill in KALSHI_KEY_ID
 make run                  # http://localhost:8080
 ```
 
+## Series, events, markets
+
+Kalshi nests three levels, and the middle one is the one that catches people
+out. Everything in this codebase is named for them, so it is worth ten seconds:
+
+```
+KXBTCD                        series  — the recurring question
+KXBTCD-26SEP1120              event   — one settlement of it
+KXBTCD-26SEP1120-T85999.99    market  — one binary contract: "$86,000 or above"
+```
+
+- A **series** is the *kind* of question, asked over and over: "what will
+  Bitcoin's price be?" It has a title and a category and never settles.
+- An **event** is one occurrence — a single expiration. `26SEP1120` closes
+  2026-09-11 at 20:00. This is `event_ticker`.
+- A **market** is one tradeable yes/no contract inside an event, usually a
+  strike. Only markets have a bid, an ask, an order book and a settlement.
+
+The shape varies enormously by category, which is why code that assumes one
+shape breaks on another:
+
+| series | events | markets | shape |
+| --- | ---: | ---: | --- |
+| `KXBTCD` | 52 | 9,024 | ~175 strikes per event — a price **ladder** |
+| `KXMLBGAME` | 927 | 1,854 | 2 per event — one per **team**, one event per game |
+| `KXMAYORLA` | 1 | 2 | a single event, two candidates |
+
+`KALSHI_SERIES` subscribes at the **series** level, so a watchlist spans several
+expirations at once. That is the source of more than one bug here: two markets
+can carry the identical strike label and differ only in which event they belong
+to, which reads as a duplicate row until a close time is shown beside it.
+
 ## Architecture
 
 ```

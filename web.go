@@ -50,6 +50,15 @@ var tmpl = template.Must(template.New("layout").Parse(`
   .pt, .lvl { transition: cx .12s linear, cy .12s linear, width .12s linear,
               height .12s linear, y .12s linear; }
   @media (prefers-reduced-motion: reduce) { .pt, .lvl { transition: none; } }
+  .nest { margin: .6rem 0 1rem; border-left: 2px solid #8883; padding-left: .9rem; }
+  .nest .rung { display: grid; grid-template-columns: 14rem 5rem 1fr; gap: .6rem;
+                align-items: baseline; padding: .3rem 0; font-size: .85rem; }
+  .nest code { font-size: .85rem; opacity: .9; overflow-wrap: anywhere; }
+  .nest b { font-weight: 600; opacity: .65; text-transform: uppercase;
+            letter-spacing: .06em; font-size: .7rem; }
+  @media (max-width: 46rem) {
+    .nest .rung { grid-template-columns: 1fr; gap: .15rem; }
+  }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
            gap: .75rem; margin-top: 1rem; }
   .tile { border: 1px solid #8883; border-radius: .5rem; padding: .7rem .8rem; }
@@ -95,6 +104,18 @@ var tmpl = template.Must(template.New("layout").Parse(`
 {{else}}<tr><td colspan="7"><em>waiting for the first quote&hellip;</em></td></tr>
 {{end}}</tbody>
 </table>
+
+<h2>Series, events, markets</h2>
+<div class="sub">Kalshi nests three levels, and the middle one is easy to miss.</div>
+<div class="nest">
+  <div class="rung"><code>KXBTCD</code><b>series</b>the recurring question &mdash; &ldquo;what will Bitcoin&rsquo;s price be?&rdquo; Has a title and a category, never settles.</div>
+  <div class="rung"><code>KXBTCD-26SEP1120</code><b>event</b>one occurrence of it: a single expiration, here closing 2026-09-11 at 20:00.</div>
+  <div class="rung"><code>&hellip;-T85999.99</code><b>market</b>one binary contract inside the event &mdash; &ldquo;$86,000 or above&rdquo;. Only markets have a bid, an ask, a book and a settlement.</div>
+</div>
+<div class="sub">The shape varies by category: a crypto event is one <em>ladder</em> of
+~175 strikes, while a baseball series is ~900 events of two markets each, one per team.
+This dashboard subscribes per series, so a page can span several expirations at once &mdash;
+which is why every row shows its close time.</div>
 </main>{{end}}
 
 {{define "lake"}}<main id="lake">
@@ -179,6 +200,18 @@ observed. Recorded so a model can tell a quiet market from a dead collector.</di
 {{else}}<tr><td colspan="7"><em>waiting for the first quote&hellip;</em></td></tr>
 {{end}}</tbody>
 </table>
+
+<h2>Series, events, markets</h2>
+<div class="sub">Kalshi nests three levels, and the middle one is easy to miss.</div>
+<div class="nest">
+  <div class="rung"><code>KXBTCD</code><b>series</b>the recurring question &mdash; &ldquo;what will Bitcoin&rsquo;s price be?&rdquo; Has a title and a category, never settles.</div>
+  <div class="rung"><code>KXBTCD-26SEP1120</code><b>event</b>one occurrence of it: a single expiration, here closing 2026-09-11 at 20:00.</div>
+  <div class="rung"><code>&hellip;-T85999.99</code><b>market</b>one binary contract inside the event &mdash; &ldquo;$86,000 or above&rdquo;. Only markets have a bid, an ask, a book and a settlement.</div>
+</div>
+<div class="sub">The shape varies by category: a crypto event is one <em>ladder</em> of
+~175 strikes, while a baseball series is ~900 events of two markets each, one per team.
+This dashboard subscribes per series, so a page can span several expirations at once &mdash;
+which is why every row shows its close time.</div>
 </main>{{end}}
 
 {{define "market"}}<main id="market">
