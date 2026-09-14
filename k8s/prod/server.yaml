@@ -21,6 +21,23 @@ spec:
   # open its own Kalshi WebSocket for the same markets. Scaling out means
   # putting the bus on a broker first -- see README.
   replicas: 1
+  # Recreate, not RollingUpdate, and this is load-bearing.
+  #
+  # The cost is real: with one replica the old pod is gone before the new one
+  # is ready, so every deploy is a ~15-20s outage and Traefik answers "no
+  # available server" for that window.
+  #
+  # The alternative is worse. A rolling update runs two pods briefly, and both
+  # would open their own Kalshi WebSocket, observe the same quotes and trades,
+  # and spool them under independently generated batch ids. The batch ledger
+  # makes loading exactly-once *per batch*, which does nothing about two pods
+  # producing two different batches describing the same observations -- so the
+  # overlap would land in the archive as duplicate rows, on every deploy,
+  # forever, in data that cannot be re-derived.
+  #
+  # Do not switch this to RollingUpdate to remove the blip. Dedupe the archive
+  # first (trades already carry Kalshi's trade_id; quotes would need
+  # (ticker, exchange_ts)), and only then reconsider.
   strategy:
     type: Recreate
   selector:

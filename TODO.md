@@ -67,6 +67,12 @@ Nothing here can be backfilled, so every day it is not running is lost.
 
 ## Operations
 
+- [ ] Zero-downtime deploys. `Recreate` means every deploy is a ~15-20s outage
+      ("no available server" from Traefik). Fixing it needs archive dedupe
+      first — two overlapping pods would double-record quotes and trades —
+      so: dedupe on `trade_id` and `(ticker, exchange_ts)`, then RollingUpdate
+      with `maxUnavailable: 0`
+
 - [ ] Rotate the R2 access key. It never passed through a terminal, unlike the
       Postgres password (logged once, rotated) and several Kalshi keys
 - [ ] `/metrics` endpoint (Prometheus), per the production-defaults checklist
