@@ -498,7 +498,7 @@ func (r *Renderer) marketView(ticker string) (marketData, bool) {
 		Series:    st.Series,
 		CloseTime: closeTime(st.Market.CloseTime),
 		Row:       newRow(st),
-		History:   historyChart(snap.history),
+		History:   historyChart(snap.history, st),
 		Book:      bookChart(snap.bids, snap.asks),
 		Spread:    "no two-sided market",
 		BidDepth:  "--",

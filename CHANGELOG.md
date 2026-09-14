@@ -123,6 +123,15 @@ All notable changes to this project are documented here. The format follows
 - Keep three lines of a failed load's error rather than one. DuckDB puts the
   summary on the first line and the actionable half underneath.
 
+- Say which of three things is happening on the odds chart, instead of one
+  message for two of them. A market can quote continuously while sitting on the
+  same bid and ask for hours — KXFED held 78/79 through 18 observations and 75
+  minutes, with only resting size and volume moving underneath — and since
+  history samples are only appended on a price *change*, the page said "waiting
+  for the price to move", which reads exactly like a dead feed. It now draws the
+  flat line, names the price, and distinguishes "never quoted" from "quoting but
+  unmoved".
+
 - Build the series/event/market explainer from the series being viewed instead
   of hard-coding a Bitcoin ladder. On a baseball page it now reads
   `KXMLBGAME` → `KXMLBGAME-26SEP131920SDSF` → `…-SF` "San Francisco", using the

@@ -75,19 +75,58 @@ func bookChart(bids, asks []Level) template.HTML {
 	return template.HTML(b.String())
 }
 
+// flatHistory covers the case where the price has not moved yet.
+//
+// A market can be quoting perfectly while sitting on the same bid and ask for
+// hours -- KXFED held 78/79 through 18 observations and 75 minutes, with only
+// the resting size changing underneath. Samples are only appended when the
+// price *changes*, so that market had nothing to plot, and the page said
+// "waiting for the price to move" which reads exactly like a dead feed.
+//
+// Three states, three different things to say: never quoted, quoting but
+// unmoved, and moving. Only the first is a problem, and it is the one that
+// previously looked identical to the second.
+func flatHistory(samples []Sample, st State) template.HTML {
+	price, ok := impliedPrice(st.Ticker)
+	if !ok || st.UpdatedAt.IsZero() {
+		return template.HTML(`<svg id="history" viewBox="0 0 740 150" width="100%"><text x="34" y="78" font-size="12" fill="#888">waiting for the first quote&hellip;</text></svg>`)
+	}
+
+	since := st.UpdatedAt
+	if len(samples) > 0 {
+		since = samples[0].At
+	}
+	held := humanDuration(time.Since(since))
+
+	// A line, not a message: an unmoved price is still a price, and drawing it
+	// flat is the honest picture of what happened.
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg id="history" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 150" width="100%%" role="img" aria-label="Price unchanged at %.0f cents">`, price)
+	fmt.Fprintf(&b, `<line x1="34" y1="75" x2="728" y2="75" stroke="#22c55e" stroke-width="2"/>`)
+	fmt.Fprintf(&b, `<circle class="pt" cx="728" cy="75" r="3.5" fill="#22c55e"/>`)
+	// "for %s" is time since *we* connected, not how long the price has really
+	// held -- this history is in memory and resets on restart, so say which.
+	fmt.Fprintf(&b, `<text x="34" y="26" font-size="12" fill="#888">unchanged at %.0f¢ through %s of watching</text>`,
+		price, held)
+	fmt.Fprintf(&b, `<text x="34" y="44" font-size="10" fill="#888">the quote is live &mdash; size and volume move underneath a still price</text>`)
+	fmt.Fprintf(&b, `<text x="20" y="79" text-anchor="end" font-size="10" fill="#888">%.0f¢</text>`, price)
+	b.WriteString(`</svg>`)
+	return template.HTML(b.String())
+}
+
 // historyChart plots how the odds have moved.
 //
 // The y-axis auto-zooms to the observed range rather than always showing
 // 0-100, because a market that has traded between 41c and 44c all session is a
 // flat line at full scale. A minimum band keeps a still market from having its
 // noise magnified into drama.
-func historyChart(samples []Sample) template.HTML {
+func historyChart(samples []Sample, st State) template.HTML {
 	const w, h = 740.0, 150.0
 	const padL, padR, padT, padB = 34.0, 12.0, 12.0, 22.0
 	const minBand = 4.0
 
 	if len(samples) < 2 {
-		return template.HTML(`<svg id="history" viewBox="0 0 740 150" width="100%"><text x="34" y="78" font-size="12" fill="#888">waiting for the price to move&hellip;</text></svg>`)
+		return flatHistory(samples, st)
 	}
 
 	lo, hi := samples[0].Price, samples[0].Price
