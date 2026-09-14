@@ -123,6 +123,13 @@ All notable changes to this project are documented here. The format follows
 - Keep three lines of a failed load's error rather than one. DuckDB puts the
   summary on the first line and the actionable half underneath.
 
+- Build the series/event/market explainer from the series being viewed instead
+  of hard-coding a Bitcoin ladder. On a baseball page it now reads
+  `KXMLBGAME` → `KXMLBGAME-26SEP131920SDSF` → `…-SF` "San Francisco", using the
+  busiest live market, and the shape sentence is computed from what is actually
+  tracked rather than asserted. One shared template, where the first version had
+  accidentally been pasted into two.
+
 - `trades` archive. Subscribes to the `trade` channel and records every
   execution with its aggressor side, book side, block flag and Kalshi trade id.
   This is the one signal that cannot be reconstructed from anything else the

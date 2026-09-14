@@ -87,6 +87,20 @@ var tmpl = template.Must(template.New("layout").Parse(`
 </body>
 </html>{{end}}
 
+{{define "nest"}}{{if .Series}}
+<h2>Series, events, markets</h2>
+<div class="sub">Kalshi nests three levels, and the middle one is easy to miss.
+Here it is in the series on this page.</div>
+<div class="nest">
+  <div class="rung"><code>{{.Series}}</code><b>series</b>{{.SeriesNote}}</div>
+  <div class="rung"><code>{{.Event}}</code><b>event</b>{{.EventNote}}</div>
+  <div class="rung"><code>{{.Market}}</code><b>market</b>{{.MarketNote}}</div>
+</div>
+<div class="sub">{{.Shape}} This dashboard subscribes per <em>series</em>, so a page
+can span several expirations at once &mdash; which is why every row shows its close
+time.</div>
+{{end}}{{end}}
+
 {{define "index"}}<main id="index">
 <h1>Kalshi live</h1>
 <div class="sub"><a href="/lake">archive &rarr;</a></div>
@@ -105,17 +119,7 @@ var tmpl = template.Must(template.New("layout").Parse(`
 {{end}}</tbody>
 </table>
 
-<h2>Series, events, markets</h2>
-<div class="sub">Kalshi nests three levels, and the middle one is easy to miss.</div>
-<div class="nest">
-  <div class="rung"><code>KXBTCD</code><b>series</b>the recurring question &mdash; &ldquo;what will Bitcoin&rsquo;s price be?&rdquo; Has a title and a category, never settles.</div>
-  <div class="rung"><code>KXBTCD-26SEP1120</code><b>event</b>one occurrence of it: a single expiration, here closing 2026-09-11 at 20:00.</div>
-  <div class="rung"><code>&hellip;-T85999.99</code><b>market</b>one binary contract inside the event &mdash; &ldquo;$86,000 or above&rdquo;. Only markets have a bid, an ask, a book and a settlement.</div>
-</div>
-<div class="sub">The shape varies by category: a crypto event is one <em>ladder</em> of
-~175 strikes, while a baseball series is ~900 events of two markets each, one per team.
-This dashboard subscribes per series, so a page can span several expirations at once &mdash;
-which is why every row shows its close time.</div>
+{{template "nest" .Nest}}
 </main>{{end}}
 
 {{define "lake"}}<main id="lake">
@@ -201,17 +205,7 @@ observed. Recorded so a model can tell a quiet market from a dead collector.</di
 {{end}}</tbody>
 </table>
 
-<h2>Series, events, markets</h2>
-<div class="sub">Kalshi nests three levels, and the middle one is easy to miss.</div>
-<div class="nest">
-  <div class="rung"><code>KXBTCD</code><b>series</b>the recurring question &mdash; &ldquo;what will Bitcoin&rsquo;s price be?&rdquo; Has a title and a category, never settles.</div>
-  <div class="rung"><code>KXBTCD-26SEP1120</code><b>event</b>one occurrence of it: a single expiration, here closing 2026-09-11 at 20:00.</div>
-  <div class="rung"><code>&hellip;-T85999.99</code><b>market</b>one binary contract inside the event &mdash; &ldquo;$86,000 or above&rdquo;. Only markets have a bid, an ask, a book and a settlement.</div>
-</div>
-<div class="sub">The shape varies by category: a crypto event is one <em>ladder</em> of
-~175 strikes, while a baseball series is ~900 events of two markets each, one per team.
-This dashboard subscribes per series, so a page can span several expirations at once &mdash;
-which is why every row shows its close time.</div>
+{{template "nest" .Nest}}
 </main>{{end}}
 
 {{define "market"}}<main id="market">
@@ -361,6 +355,7 @@ type seriesRow struct {
 }
 
 type indexData struct {
+	Nest         nestExample
 	Series       []seriesRow
 	TotalMarkets int
 	TotalLive    int
@@ -369,6 +364,7 @@ type indexData struct {
 
 func (r *Renderer) indexView() indexData {
 	data := indexData{Series: make([]seriesRow, 0, len(r.series))}
+	data.Nest, _ = nestForIndex(r)
 	var dollars float64
 
 	for _, name := range r.series {
@@ -428,6 +424,7 @@ type seriesData struct {
 	Chart      template.HTML
 	ChartLabel string
 	Edges      template.HTML
+	Nest       nestExample
 }
 
 func (r *Renderer) seriesView(name string) seriesData {
@@ -444,6 +441,8 @@ func (r *Renderer) seriesView(name string) seriesData {
 		dollars += float64(st.Ticker.DollarVolume)
 	}
 	data.Volume = money(dollars)
+
+	data.Nest, _ = nestFor(info, states)
 
 	post, _ := r.posterior(name)
 	data.Chart, data.ChartLabel = seriesChart(states, post)
