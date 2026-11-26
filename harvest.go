@@ -23,6 +23,11 @@ import (
 // tickers, not their meaning. A quote is unusable without knowing which strike
 // it belongs to.
 
+// Kalshi's timestamps are passed through as the strings it sends, and it
+// sends "" for one it does not have -- expiration_time, lately. omitempty turns
+// that into an absent key, which the sink reads as NULL. Written as "", it was
+// a malformed timestamp that failed the whole load.
+
 // settlementRow is a label.
 type settlementRow struct {
 	Ticker          string    `json:"ticker"`
@@ -31,8 +36,8 @@ type settlementRow struct {
 	Result          string    `json:"result"`
 	SettledYes      bool      `json:"settled_yes"`
 	ExpirationValue *float64  `json:"expiration_value"`
-	CloseTime       string    `json:"close_time"`
-	ExpirationTime  string    `json:"expiration_time"`
+	CloseTime       string    `json:"close_time,omitempty"`
+	ExpirationTime  string    `json:"expiration_time,omitempty"`
 	Status          string    `json:"status"`
 	CapturedAt      time.Time `json:"captured_at"`
 }
@@ -46,9 +51,9 @@ type marketRow struct {
 	YesSubTitle    string    `json:"yes_sub_title"`
 	Strike         *float64  `json:"strike"`
 	StrikeType     string    `json:"strike_type"`
-	OpenTime       string    `json:"open_time"`
-	CloseTime      string    `json:"close_time"`
-	ExpirationTime string    `json:"expiration_time"`
+	OpenTime       string    `json:"open_time,omitempty"`
+	CloseTime      string    `json:"close_time,omitempty"`
+	ExpirationTime string    `json:"expiration_time,omitempty"`
 	CapturedAt     time.Time `json:"captured_at"`
 }
 

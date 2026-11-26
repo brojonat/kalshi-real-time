@@ -32,7 +32,14 @@ DATA_PATH = os.environ.get("LAKE_DATA_PATH", "./lake_data/")
 # blocked ingest for 895 seconds. Smaller, more frequent runs do the same total
 # work in stalls short enough not to matter.
 COMPACT_EVERY = int(os.environ.get("LAKE_COMPACT_EVERY_S", "900"))
-REPORT_EVERY = int(os.environ.get("LAKE_REPORT_EVERY_S", "60"))
+# Every report reads catalog metadata over the network, and the catalog is a
+# managed Postgres that bills for egress. The page calls a report stale at five
+# minutes, so two is plenty.
+REPORT_EVERY = int(os.environ.get("LAKE_REPORT_EVERY_S", "120"))
+# How long a table that failed to load waits before it is tried again. Retrying
+# every poll turned one malformed batch into a week of the sink re-reading the
+# catalog as fast as it could, which is what the egress bill was made of.
+RETRY_AFTER = int(os.environ.get("LAKE_RETRY_AFTER_S", "300"))
 
 # Partition by (day, series), never by ticker. Measured on 288k rows: by ticker
 # the same data took 9.3MB across 4800 files against 0.71MB across 96, because
@@ -193,12 +200,20 @@ def connect() -> duckdb.DuckDBPyConnection:
     return db
 
 
-def already_loaded(db, batch_id: str, table: str) -> bool:
-    row = db.execute(
-        "SELECT count(*) FROM lake._batches WHERE batch_id = ? AND table_name = ?",
-        [batch_id, table],
-    ).fetchone()
-    return bool(row and row[0])
+def already_loaded(db, paths: list[Path], table: str) -> set[str]:
+    """Which of these batches the ledger says are in already.
+
+    One query for the whole set, not one per file. Every read of the ledger
+    pulls its inlined rows out of the catalog -- measured at 2.9MB -- so asking
+    per file cost 2.2GB for each pass over a backlog of 761 stuck batches.
+    """
+    return {
+        r[0] for r in db.execute(
+            "SELECT batch_id FROM lake._batches "
+            "WHERE table_name = ? AND list_contains(?, batch_id)",
+            [table, [p.stem for p in paths]],
+        ).fetchall()
+    }
 
 
 def load(db, paths: list[Path], table: str) -> tuple[int, int]:
@@ -215,9 +230,10 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
     written in the same transaction as the data, and `filename` is what lets a
     combined read still attribute rows to the batch they came from.
     """
+    done = already_loaded(db, paths, table)
     fresh = []
     for path in paths:
-        if already_loaded(db, path.stem, table):
+        if path.stem in done:
             log("batch already loaded, skipping", batch=path.stem, table=table)
             path.unlink(missing_ok=True)
         else:
@@ -242,9 +258,22 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
     # and pinning itself in the spool. The schema is not a mystery: it is the
     # table we are about to insert into, so read it with those types and let
     # inference play no part.
-    spec = ", ".join(f"'{c[1]}': '{c[2]}'" for c in info)
-    src = (f"read_json([{files}], format='newline_delimited', "
-           f"columns={{{spec}}}, filename=true)")
+    #
+    # Timestamps are the exception: they are read as text and cast here, so an
+    # empty string means NULL. Kalshi began sending `"expiration_time": ""`,
+    # read_json rejects that as a timestamp, and because a load is every
+    # pending batch at once, one such row stopped markets and settlements
+    # loading for a week -- until the spool filled and quotes were dropped too.
+    def is_ts(typ: str) -> bool:
+        return typ.startswith("TIMESTAMP")
+
+    spec = ", ".join(
+        f"'{c[1]}': '{'VARCHAR' if is_ts(c[2]) else c[2]}'" for c in info)
+    cast = ", ".join(
+        f"CAST(NULLIF(\"{c[1]}\", '') AS {c[2]}) AS \"{c[1]}\"" if is_ts(c[2])
+        else f'"{c[1]}"' for c in info)
+    src = (f"(SELECT {cast}, filename FROM read_json([{files}], "
+           f"format='newline_delimited', columns={{{spec}}}, filename=true))")
     key = MERGE_KEY.get(table)
 
     # Data and ledger in one transaction: verified that a DuckLake transaction
@@ -268,10 +297,19 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
             )
             sets = ", ".join(f'"{c}" = s."{c}"' for c in columns if c != key)
             values = ", ".join(f's."{c}"' for c in columns)
+            # Update only when something other than the capture time moved.
+            # The watchlist re-sends every market it streams on each refresh,
+            # and updating unconditionally rewrote all of them every time:
+            # `markets` reached 20,466 files of ~143 rows for ~20k markets, and
+            # every one of those files is metadata the catalog serves on each
+            # query. captured_at therefore means "last changed", not "last seen".
+            changed = " OR ".join(
+                f't."{c}" IS DISTINCT FROM s."{c}"'
+                for c in columns if c not in (key, "captured_at"))
             db.execute(f"""
                 MERGE INTO lake.{table} AS t USING {deduped} AS s
                 ON t.{key} = s.{key}
-                WHEN MATCHED THEN UPDATE SET {sets}
+                WHEN MATCHED AND ({changed}) THEN UPDATE SET {sets}
                 WHEN NOT MATCHED THEN INSERT VALUES ({values})""")
 
         # One ledger row per batch, counted from the file each row came from.
@@ -306,7 +344,8 @@ def load(db, paths: list[Path], table: str) -> tuple[int, int]:
     return n, len(fresh)
 
 
-def drain(db) -> int:
+def drain(db, retry_at: dict[str, float]) -> int:
+    """Load whatever is waiting. A table that failed sits out until retry_at."""
     total = 0
     indir = WORKDIR / "in"
     if not indir.is_dir():
@@ -318,11 +357,14 @@ def drain(db) -> int:
             log("unknown table, leaving batches in place", table=table)
             continue
 
+        if time.monotonic() < retry_at.get(table, 0):
+            continue
         batches = sorted(table_dir.glob("*.ndjson"))
         if not batches:
             continue
         try:
             n, loaded = load(db, batches, table)
+            retry_at.pop(table, None)
             total += n
             if n:
                 log("loaded", table=table, batches=loaded, rows=n)
@@ -341,8 +383,9 @@ def drain(db) -> int:
             # the second truncated away "Try increasing 'sample_size'", which
             # was the entire diagnosis.
             detail = " | ".join(str(exc).strip().splitlines()[:3])
+            retry_at[table] = time.monotonic() + RETRY_AFTER
             log("load failed, will retry", table=table, batches=len(batches),
-                error=f"{type(exc).__name__}: {detail[:400]}")
+                retry_in_s=RETRY_AFTER, error=f"{type(exc).__name__}: {detail[:400]}")
     return total
 
 
@@ -395,6 +438,15 @@ def compact(db) -> None:
     log("compacting", files=files)
 
     t0 = time.perf_counter()
+    # Move inlined rows out of the catalog and into Parquet. Rows left inlined
+    # live in Postgres, so every read of them -- the batch ledger on each load,
+    # coverage on each report -- is billed as catalog egress; the same bytes
+    # from R2 are free.
+    db.execute("CALL ducklake_flush_inlined_data('lake')")
+    # Rewrite files that are mostly deleted rows. MERGE retires rows with
+    # delete files rather than rewriting, and merge_adjacent will not touch a
+    # file that has deletes, so without this an upserted table only grows.
+    db.execute("CALL ducklake_rewrite_data_files('lake')")
     db.execute("CALL ducklake_merge_adjacent_files('lake')")
     db.execute("CALL ducklake_expire_snapshots('lake', older_than => now() - INTERVAL '7 days')")
     db.execute("CALL ducklake_cleanup_old_files('lake', older_than => now() - INTERVAL '7 days')")
@@ -482,18 +534,23 @@ def _inlined_counts(db) -> tuple[dict[int, int], dict[int, int]]:
 
 
 def _newest_from_stats(db) -> dict[str, str]:
-    """Newest timestamp per table, from DuckLake's per-file column statistics.
+    """Newest timestamp per table, from DuckLake's table-level column statistics.
 
     NEWEST only knows about batches this process loaded, so after a restart the
     dimension tables -- which the harvester touches rarely -- report no
     freshness at all. Column stats survive restarts and cost no scan. They do
     not cover inlined rows, which is why both sources are used.
+
+    Table-level, not per-file. The answer is the same -- checked against the
+    live catalog -- but the per-file table has a row per file per column, and
+    with a remote catalog the postgres scanner pulls all of it to join here:
+    12MB a report, once a minute, for five timestamps. This one is 4KB.
     """
     out: dict[str, str] = {}
     try:
         rows = db.execute(f"""
             SELECT tb.table_name, max(s.max_value)
-            FROM {META}.ducklake_file_column_stats s
+            FROM {META}.ducklake_table_column_stats s
             JOIN {META}.ducklake_table tb USING (table_id)
             JOIN {META}.ducklake_column c
               ON c.table_id = s.table_id AND c.column_id = s.column_id
@@ -645,7 +702,7 @@ def main() -> int:
     log("sink started", workdir=str(WORKDIR), catalog=redact(CATALOG), data_path=DATA_PATH)
 
     if args.once:
-        drain(db)
+        drain(db, {})
         compact(db)
         report(lake_stats(db))
         return 0
@@ -669,8 +726,9 @@ def main() -> int:
 
     last_bucket = compact_bucket()
     last_report = time.monotonic()
+    retry_at: dict[str, float] = {}
     while True:
-        drain(db)
+        drain(db, retry_at)
         if compact_bucket() != last_bucket:
             compact(db)
             last_bucket = compact_bucket()

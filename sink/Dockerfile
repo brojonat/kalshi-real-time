@@ -4,7 +4,7 @@
 # spool and loads them into DuckLake.
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir --only-binary=:all: "duckdb~=1.1" \
+RUN pip install --no-cache-dir --only-binary=:all: "duckdb==1.5.5" \
 && python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake'); print('duckdb ok')"
 
 WORKDIR /app
