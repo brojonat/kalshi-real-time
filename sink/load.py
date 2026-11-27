@@ -443,10 +443,17 @@ def compact(db) -> None:
     # coverage on each report -- is billed as catalog egress; the same bytes
     # from R2 are free.
     db.execute("CALL ducklake_flush_inlined_data('lake')")
-    # Rewrite files that are mostly deleted rows. MERGE retires rows with
-    # delete files rather than rewriting, and merge_adjacent will not touch a
-    # file that has deletes, so without this an upserted table only grows.
-    db.execute("CALL ducklake_rewrite_data_files('lake')")
+    # Rewrite files that carry deletes. MERGE retires rows with delete files
+    # rather than rewriting, and merge_adjacent will not touch a file that has
+    # deletes, so without this an upserted table only grows.
+    #
+    # The threshold is low on purpose. At the default (0.95) only files that
+    # were almost entirely superseded got rewritten, which left `markets` at
+    # 3,846 files and 3,850 delete files -- and every MERGE scans all of them,
+    # so upserting one 771-row batch took 11 minutes and stalled ingest behind
+    # it. Upserts only rewrite rows that changed, so there is little to redo
+    # here once the table is clean.
+    db.execute("CALL ducklake_rewrite_data_files('lake', delete_threshold => 0.1)")
     db.execute("CALL ducklake_merge_adjacent_files('lake')")
     db.execute("CALL ducklake_expire_snapshots('lake', older_than => now() - INTERVAL '7 days')")
     db.execute("CALL ducklake_cleanup_old_files('lake', older_than => now() - INTERVAL '7 days')")
